@@ -142,12 +142,23 @@ function ApiKeyModal({
   onClose: () => void
 }) {
   const [copied, setCopied] = useState(false)
+  const [copyFailed, setCopyFailed] = useState(false)
 
   function copy() {
-    navigator.clipboard.writeText(apiKey).then(() => {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    })
+    // navigator.clipboard is undefined outside a secure context, so the call
+    // can throw synchronously; starting from a resolved promise routes that
+    // into the same .catch as a rejected write.
+    Promise.resolve()
+      .then(() => navigator.clipboard.writeText(apiKey))
+      .then(() => {
+        setCopyFailed(false)
+        setCopied(true)
+        setTimeout(() => setCopied(false), 2000)
+      })
+      .catch(() => {
+        setCopied(false)
+        setCopyFailed(true)
+      })
   }
 
   return (
@@ -165,6 +176,11 @@ function ApiKeyModal({
             {copied ? 'Copied!' : 'Copy'}
           </Button>
         </div>
+        {copyFailed && (
+          <p className="text-sm text-red-600">
+            Copy failed. Select the key and copy it manually.
+          </p>
+        )}
         <div className="flex justify-end">
           <Button onClick={onClose}>Done</Button>
         </div>
