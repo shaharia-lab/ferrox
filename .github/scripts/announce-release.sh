@@ -33,8 +33,8 @@ MAX_NOTES_CHARS=3500
 RELEASE_BODY="${RELEASE_BODY:-}"
 DRY_RUN="${DRY_RUN:-0}"
 
-if [ "$DRY_RUN" != "1" ]; then
-  if [ -z "${DISCORD_WEBHOOK:-}" ]; then
+if [[ "$DRY_RUN" != "1" ]]; then
+  if [[ -z "${DISCORD_WEBHOOK:-}" ]]; then
     echo "::notice::DISCORD_WEBHOOK not set, skipping the Discord announcement"
     exit 0
   fi
@@ -45,7 +45,7 @@ if [ "$DRY_RUN" != "1" ]; then
   # for lack of a webhook also succeeded, and must not count as an announcement.
   attempt="${GITHUB_RUN_ATTEMPT:-1}"
   n=1
-  while [ "$n" -lt "$attempt" ]; do
+  while [[ "$n" -lt "$attempt" ]]; do
     if ! announced=$(gh api --paginate \
       "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${n}/jobs" \
       --jq ".jobs[] | select(.name == \"${ANNOUNCE_JOB_NAME}\") | .steps[]?
@@ -55,7 +55,7 @@ if [ "$DRY_RUN" != "1" ]; then
       echo "::warning::Discord announcement not sent: could not read attempt ${n} of this run to rule out a duplicate"
       exit 1
     fi
-    if [ -n "$announced" ]; then
+    if [[ -n "$announced" ]]; then
       echo "::notice::${RELEASE_TAG} was already announced in attempt ${n} of this run, skipping"
       exit 0
     fi
@@ -92,7 +92,7 @@ payload=$(jq -n \
       }]
     }')
 
-if [ "$DRY_RUN" = "1" ]; then
+if [[ "$DRY_RUN" = "1" ]]; then
   printf '%s\n' "$payload"
   exit 0
 fi
@@ -114,9 +114,9 @@ code=$(printf 'url = "%s"\n' "$endpoint" | curl --config - \
 
 case "$code" in
   2??)
-    if [ "$rc" -eq 0 ]; then
+    if [[ "$rc" -eq 0 ]]; then
       echo "Announced ${RELEASE_TAG} on Discord (HTTP ${code})"
-      [ -z "${GITHUB_OUTPUT:-}" ] || echo "announced=true" >> "$GITHUB_OUTPUT"
+      [[ -z "${GITHUB_OUTPUT:-}" ]] || echo "announced=true" >> "$GITHUB_OUTPUT"
       exit 0
     fi
     ;;

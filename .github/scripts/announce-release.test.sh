@@ -72,7 +72,7 @@ check() { # check DESCRIPTION CONDITION...
 }
 contains() { case "$1" in *"$2"*) return 0 ;; *) return 1 ;; esac; }
 lacks() { ! contains "$1" "$2"; }
-posted() { [ -f "$STUB_DIR/curl.args" ]; }
+posted() { [[ -f "$STUB_DIR/curl.args" ]]; }
 not_posted() { ! posted; }
 valid_json() { jq -e . >/dev/null 2>&1 <<<"$1"; }
 
@@ -198,7 +198,7 @@ check "unreadable earlier attempt posts nothing" not_posted
 check "unreadable earlier attempt warns" contains "$out" "::warning::Discord announcement not sent"
 
 echo
-if [ "$failures" -gt 0 ]; then
+if [[ "$failures" -gt 0 ]]; then
   echo "$failures check(s) failed"
   exit 1
 fi
