@@ -694,6 +694,25 @@ fn cache_control_of(extra: &std::collections::HashMap<String, Value>) -> Option<
     extra.get(crate::types::CACHE_CONTROL).cloned()
 }
 
+/// Flatten message content to its text, concatenating text parts and
+/// dropping non-text ones (images).
+fn message_text(content: &MessageContent) -> String {
+    match content {
+        MessageContent::Text(t) => t.clone(),
+        MessageContent::Parts(parts) => parts
+            .iter()
+            .filter_map(|p| {
+                if let ContentPart::Text { text, .. } = p {
+                    Some(text.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(""),
+    }
+}
+
 fn convert_message(msg: &ChatMessage) -> AnthropicMessage {
     let role = match msg.role.as_str() {
         "assistant" => "assistant",
@@ -707,20 +726,7 @@ fn convert_message(msg: &ChatMessage) -> AnthropicMessage {
 
         // Prepend text content if present
         if let Some(msg_content) = &msg.content {
-            let text = match msg_content {
-                MessageContent::Text(t) => t.clone(),
-                MessageContent::Parts(ps) => ps
-                    .iter()
-                    .filter_map(|p| {
-                        if let ContentPart::Text { text, .. } = p {
-                            Some(text.as_str())
-                        } else {
-                            None
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(""),
-            };
+            let text = message_text(msg_content);
             if !text.is_empty() {
                 parts.push(AnthropicPart::Text {
                     text,
@@ -740,24 +746,7 @@ fn convert_message(msg: &ChatMessage) -> AnthropicMessage {
         AnthropicContent::Parts(parts)
     } else if let Some(tool_call_id) = &msg.tool_call_id {
         // Tool result message
-        let text = msg
-            .content
-            .as_ref()
-            .map(|c| match c {
-                MessageContent::Text(t) => t.clone(),
-                MessageContent::Parts(parts) => parts
-                    .iter()
-                    .filter_map(|p| {
-                        if let ContentPart::Text { text, .. } = p {
-                            Some(text.as_str())
-                        } else {
-                            None
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(""),
-            })
-            .unwrap_or_default();
+        let text = msg.content.as_ref().map(message_text).unwrap_or_default();
         AnthropicContent::Parts(vec![AnthropicPart::ToolResult {
             tool_use_id: tool_call_id.clone(),
             content: text,
