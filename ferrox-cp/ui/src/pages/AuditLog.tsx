@@ -18,7 +18,7 @@ function fmtDate(iso: string) {
   return new Date(iso).toLocaleString()
 }
 
-function MetadataCell({ meta }: { meta: Record<string, unknown> | undefined }) {
+function MetadataCell({ meta }: Readonly<{ meta: Record<string, unknown> | undefined }>) {
   const [open, setOpen] = useState(false)
   if (!meta) return <span className="text-gray-400">—</span>
   const preview = JSON.stringify(meta).slice(0, 60)

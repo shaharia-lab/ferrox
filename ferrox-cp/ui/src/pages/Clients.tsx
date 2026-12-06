@@ -21,9 +21,9 @@ function fmtDate(iso: string) {
 
 function CreateClientForm({
   onCreated,
-}: {
+}: Readonly<{
   onCreated: (res: CreateClientResponse) => void
-}) {
+}>) {
   const [form, setForm] = useState<CreateClientRequest>({
     name: '',
     description: '',
@@ -137,10 +137,10 @@ function CreateClientForm({
 function ApiKeyModal({
   apiKey,
   onClose,
-}: {
+}: Readonly<{
   apiKey: string
   onClose: () => void
-}) {
+}>) {
   const [copied, setCopied] = useState(false)
   const [copyFailed, setCopyFailed] = useState(false)
 

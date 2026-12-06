@@ -5,7 +5,7 @@ import Button from '../components/ui/Button'
 import Input from '../components/ui/Input'
 import Label from '../components/ui/Label'
 
-export default function Login({ onLogin }: { onLogin: () => void }) {
+export default function Login({ onLogin }: Readonly<{ onLogin: () => void }>) {
   const [key, setKey] = useState('')
   const [error, setError] = useState('')
 
