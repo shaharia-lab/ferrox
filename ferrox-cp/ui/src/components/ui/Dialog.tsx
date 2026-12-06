@@ -15,7 +15,7 @@ export default function Dialog({
   title,
   children,
   maxWidth = 'max-w-lg',
-}: Props) {
+}: Readonly<Props>) {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()

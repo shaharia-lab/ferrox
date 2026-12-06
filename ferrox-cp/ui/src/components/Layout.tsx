@@ -20,10 +20,10 @@ const navItems = [
 export default function Layout({
   children,
   onLogout,
-}: {
+}: Readonly<{
   children: ReactNode
   onLogout: () => void
-}) {
+}>) {
   function handleLogout() {
     clearAdminKey()
     onLogout()

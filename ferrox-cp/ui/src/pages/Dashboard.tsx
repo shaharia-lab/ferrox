@@ -9,12 +9,12 @@ function StatCard({
   value,
   icon: Icon,
   to,
-}: {
+}: Readonly<{
   label: string
   value: string | number
   icon: React.ElementType
   to: string
-}) {
+}>) {
   return (
     <Link to={to}>
       <Card className="hover:shadow-md transition-shadow">

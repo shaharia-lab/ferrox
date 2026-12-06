@@ -18,7 +18,7 @@ function fmtDate(iso: string) {
   return new Date(iso).toLocaleString()
 }
 
-function StatBox({ label, value }: { label: string; value: UsageSummary }) {
+function StatBox({ label, value }: Readonly<{ label: string; value: UsageSummary }>) {
   return (
     <div className="text-center">
       <p className="text-2xl font-semibold text-gray-900">{value.total_tokens.toLocaleString()}</p>
