@@ -724,6 +724,7 @@ mod emitter {
     use crate::error::ProxyError;
     use crate::providers::ProviderStream;
     use crate::sse::SseFrame;
+    use crate::types::{ChatCompletionChunk, StreamToolCall};
 
     struct StreamState {
         inner: ProviderStream,
@@ -767,6 +768,195 @@ mod emitter {
         thinking_index: u32,
     }
 
+    impl StreamState {
+        fn new(model: String, msg_id: String, inner: ProviderStream) -> Self {
+            Self {
+                inner,
+                model,
+                msg_id,
+                is_first: true,
+                pending: VecDeque::new(),
+                output_tokens: 0,
+                input_tokens: 0,
+                cache_creation_input_tokens: None,
+                cache_read_input_tokens: None,
+                stop_reason: "end_turn".to_string(),
+                stream_done: false,
+                text_block_started: false,
+                text_block_closed: false,
+                next_block_index: 0,
+                tool_blocks: Vec::new(),
+                text_block_index: 0,
+                thinking_started: false,
+                thinking_closed: false,
+                thinking_index: 0,
+            }
+        }
+
+        #[inline]
+        fn push(&mut self, frame: SseFrame) {
+            self.pending.push_back(Ok(frame));
+        }
+
+        /// Emits `message_start` + `ping` once, ahead of any content block.
+        fn on_first_chunk(&mut self, input_tokens: u32) {
+            if !self.is_first {
+                return;
+            }
+            self.is_first = false;
+            self.push(make_message_start_event(
+                &self.msg_id,
+                &self.model,
+                input_tokens,
+            ));
+            self.push(make_ping_event());
+            // Do NOT open the text block here; defer until text actually arrives
+            // so tool-only responses never produce an empty text block.
+        }
+
+        fn close_thinking_block(&mut self) {
+            if self.thinking_started && !self.thinking_closed {
+                self.thinking_closed = true;
+                self.push(make_content_block_stop_event(self.thinking_index));
+            }
+        }
+
+        fn close_text_block(&mut self) {
+            if self.text_block_started && !self.text_block_closed {
+                self.text_block_closed = true;
+                self.push(make_content_block_stop_event(self.text_block_index));
+            }
+        }
+
+        /// Accumulates usage and the stop reason carried by a chunk.
+        fn record_usage_and_finish(&mut self, chunk: &ChatCompletionChunk) {
+            if let Some(usage) = &chunk.usage {
+                self.output_tokens = usage.completion_tokens;
+                if usage.prompt_tokens > 0 {
+                    self.input_tokens = usage.prompt_tokens;
+                }
+                let (creation, read) = crate::types::cache_tokens_from_extra(&usage.extra);
+                // Keep the last chunk that actually reported each counter.
+                self.cache_creation_input_tokens = creation.or(self.cache_creation_input_tokens);
+                self.cache_read_input_tokens = read.or(self.cache_read_input_tokens);
+            }
+            if let Some(reason) = chunk
+                .choices
+                .first()
+                .and_then(|c| c.finish_reason.as_deref())
+            {
+                self.stop_reason = finish_reason_to_anthropic(reason).to_string();
+            }
+        }
+
+        /// Thinking (reasoning) block — opened first, before text/tools.
+        /// Ignore reasoning that arrives after the block was closed (e.g. reasoning
+        /// interleaved after text) to avoid emitting a delta into a stopped block.
+        fn on_reasoning_delta(&mut self, reasoning: &str) {
+            if reasoning.is_empty() || self.thinking_closed {
+                return;
+            }
+            if !self.thinking_started {
+                self.thinking_started = true;
+                self.thinking_index = self.next_block_index;
+                self.next_block_index += 1;
+                self.push(make_thinking_block_start_event(self.thinking_index));
+            }
+            self.push(make_thinking_delta_event(self.thinking_index, reasoning));
+        }
+
+        fn on_text_delta(&mut self, text: &str) {
+            if text.is_empty() {
+                return;
+            }
+            // Thinking always closes before the text block opens.
+            self.close_thinking_block();
+            // Open the text block on first actual text content.
+            if !self.text_block_started {
+                self.text_block_started = true;
+                self.text_block_index = self.next_block_index;
+                self.next_block_index += 1;
+                self.push(make_content_block_start_event(self.text_block_index));
+            }
+            self.push(make_content_block_delta_event(self.text_block_index, text));
+        }
+
+        /// Accumulates one fragmented tool-call delta by `index`: opens one Anthropic
+        /// tool_use block the first time an index is seen (id/name arrive in that
+        /// first fragment) and streams later fragments' arguments into it. Blocks are
+        /// closed at stream end.
+        fn on_tool_call_delta(&mut self, tc: &StreamToolCall) {
+            // Some providers send -1 for a single tool call; clamp negatives to 0
+            // (matching the official SDKs).
+            let idx = tc.index.max(0) as u32;
+            let name = tc.function.as_ref().and_then(|f| f.name.as_deref());
+            let args = tc.function.as_ref().and_then(|f| f.arguments.as_deref());
+
+            // Open the block on first sighting of this tool index.
+            if !self.tool_blocks.iter().any(|(oi, _)| *oi == idx) {
+                // Close any open thinking/text block before the first tool_use block.
+                self.close_thinking_block();
+                self.close_text_block();
+                let block_index = self.next_block_index;
+                self.next_block_index += 1;
+                self.tool_blocks.push((idx, block_index));
+                self.push(make_tool_use_block_start_event(
+                    block_index,
+                    tc.id.as_deref().unwrap_or(""),
+                    name.unwrap_or(""),
+                ));
+            }
+
+            // Stream this fragment's argument piece into the block.
+            if let Some(args) = args.filter(|a| !a.is_empty()) {
+                let block_index = self
+                    .tool_blocks
+                    .iter()
+                    .find(|(oi, _)| *oi == idx)
+                    .map(|(_, bi)| *bi)
+                    .unwrap_or(0);
+                self.push(make_input_json_delta_event(block_index, args));
+            }
+        }
+
+        fn on_chunk(&mut self, chunk: &ChatCompletionChunk) {
+            self.record_usage_and_finish(chunk);
+            self.on_first_chunk(chunk.usage.as_ref().map(|u| u.prompt_tokens).unwrap_or(0));
+
+            let Some(delta) = chunk.choices.first().map(|c| &c.delta) else {
+                return;
+            };
+            self.on_reasoning_delta(delta.reasoning_content.as_deref().unwrap_or(""));
+            self.on_text_delta(delta.content.as_deref().unwrap_or(""));
+            for tc in delta.tool_calls.iter().flatten() {
+                self.on_tool_call_delta(tc);
+            }
+        }
+
+        /// Upstream ended: close every open block, then `message_delta` (stop
+        /// reason + usage) and `message_stop`.
+        fn on_end(&mut self) {
+            self.stream_done = true;
+            // Empty upstream — emit a minimal valid Anthropic sequence.
+            self.on_first_chunk(0);
+            // Close any still-open thinking/text block.
+            self.close_thinking_block();
+            self.close_text_block();
+            // Close every open tool_use block (in the order opened).
+            for (_, block_index) in std::mem::take(&mut self.tool_blocks) {
+                self.push(make_content_block_stop_event(block_index));
+            }
+            self.push(make_message_delta_event(
+                &self.stop_reason,
+                self.input_tokens,
+                self.output_tokens,
+                self.cache_creation_input_tokens,
+                self.cache_read_input_tokens,
+            ));
+            self.push(make_message_stop_event());
+        }
+    }
+
     /// Wraps a `ProviderStream` (OpenAI chunk format) and re-emits events in the
     /// Anthropic SSE event protocol:
     /// `message_start` → `content_block_start` → `ping` →
@@ -779,27 +969,7 @@ mod emitter {
     ) -> impl Stream<Item = Result<SseFrame, ProxyError>> + Send {
         use futures::StreamExt as _;
 
-        let state = StreamState {
-            inner: stream,
-            model,
-            msg_id,
-            is_first: true,
-            pending: VecDeque::new(),
-            output_tokens: 0,
-            input_tokens: 0,
-            cache_creation_input_tokens: None,
-            cache_read_input_tokens: None,
-            stop_reason: "end_turn".to_string(),
-            stream_done: false,
-            text_block_started: false,
-            text_block_closed: false,
-            next_block_index: 0,
-            tool_blocks: Vec::new(),
-            text_block_index: 0,
-            thinking_started: false,
-            thinking_closed: false,
-            thinking_index: 0,
-        };
+        let state = StreamState::new(model, msg_id, stream);
 
         futures::stream::unfold(state, |mut s| async move {
             loop {
@@ -813,41 +983,8 @@ mod emitter {
                 }
 
                 match s.inner.next().await {
-                    None => {
-                        s.stream_done = true;
-                        if s.is_first {
-                            // Empty upstream — emit a minimal valid Anthropic sequence
-                            s.is_first = false;
-                            s.pending
-                                .push_back(Ok(make_message_start_event(&s.msg_id, &s.model, 0)));
-                            s.pending.push_back(Ok(make_ping_event()));
-                        }
-                        // Close any still-open thinking/text block.
-                        if s.thinking_started && !s.thinking_closed {
-                            s.thinking_closed = true;
-                            s.pending
-                                .push_back(Ok(make_content_block_stop_event(s.thinking_index)));
-                        }
-                        if s.text_block_started && !s.text_block_closed {
-                            s.text_block_closed = true;
-                            s.pending
-                                .push_back(Ok(make_content_block_stop_event(s.text_block_index)));
-                        }
-                        // Close every open tool_use block (in the order opened).
-                        for (_, block_index) in std::mem::take(&mut s.tool_blocks) {
-                            s.pending
-                                .push_back(Ok(make_content_block_stop_event(block_index)));
-                        }
-                        s.pending.push_back(Ok(make_message_delta_event(
-                            &s.stop_reason,
-                            s.input_tokens,
-                            s.output_tokens,
-                            s.cache_creation_input_tokens,
-                            s.cache_read_input_tokens,
-                        )));
-                        s.pending.push_back(Ok(make_message_stop_event()));
-                        // Loop back to drain pending
-                    }
+                    // Loop back to drain pending
+                    None => s.on_end(),
                     Some(Err(e)) => {
                         // Emit a proper Anthropic `error` SSE event instead of yielding
                         // a raw Err (which axum turns into a bare connection close with
@@ -855,150 +992,8 @@ mod emitter {
                         s.stream_done = true;
                         return Some((Ok(make_error_event(&e)), s));
                     }
-                    Some(Ok(chunk)) => {
-                        // Update accumulated state
-                        if let Some(usage) = &chunk.usage {
-                            s.output_tokens = usage.completion_tokens;
-                            if usage.prompt_tokens > 0 {
-                                s.input_tokens = usage.prompt_tokens;
-                            }
-                            let (creation, read) =
-                                crate::types::cache_tokens_from_extra(&usage.extra);
-                            // Keep the last chunk that actually reported each counter.
-                            s.cache_creation_input_tokens =
-                                creation.or(s.cache_creation_input_tokens);
-                            s.cache_read_input_tokens = read.or(s.cache_read_input_tokens);
-                        }
-                        if let Some(choice) = chunk.choices.first() {
-                            if let Some(reason) = &choice.finish_reason {
-                                s.stop_reason = finish_reason_to_anthropic(reason).to_string();
-                            }
-                        }
-
-                        let text = chunk
-                            .choices
-                            .first()
-                            .and_then(|c| c.delta.content.clone())
-                            .unwrap_or_default();
-
-                        let tool_calls = chunk
-                            .choices
-                            .first()
-                            .and_then(|c| c.delta.tool_calls.clone())
-                            .unwrap_or_default();
-
-                        let reasoning = chunk
-                            .choices
-                            .first()
-                            .and_then(|c| c.delta.reasoning_content.clone())
-                            .unwrap_or_default();
-
-                        if s.is_first {
-                            s.is_first = false;
-                            let input_tokens =
-                                chunk.usage.as_ref().map(|u| u.prompt_tokens).unwrap_or(0);
-                            s.pending.push_back(Ok(make_message_start_event(
-                                &s.msg_id,
-                                &s.model,
-                                input_tokens,
-                            )));
-                            s.pending.push_back(Ok(make_ping_event()));
-                            // Do NOT open the text block here; defer until text actually arrives
-                            // so tool-only responses never produce an empty text block.
-                        }
-
-                        // Thinking (reasoning) block — opened first, before text/tools.
-                        // Ignore reasoning that arrives after the block was closed
-                        // (e.g. reasoning interleaved after text) to avoid emitting a
-                        // delta into a stopped block.
-                        if !reasoning.is_empty() && !s.thinking_closed {
-                            if !s.thinking_started {
-                                s.thinking_started = true;
-                                s.thinking_index = s.next_block_index;
-                                s.next_block_index += 1;
-                                s.pending.push_back(Ok(make_thinking_block_start_event(
-                                    s.thinking_index,
-                                )));
-                            }
-                            s.pending.push_back(Ok(make_thinking_delta_event(
-                                s.thinking_index,
-                                &reasoning,
-                            )));
-                        }
-
-                        if !text.is_empty() {
-                            // Thinking always closes before the text block opens.
-                            if s.thinking_started && !s.thinking_closed {
-                                s.thinking_closed = true;
-                                s.pending
-                                    .push_back(Ok(make_content_block_stop_event(s.thinking_index)));
-                            }
-                            // Open the text block on first actual text content.
-                            if !s.text_block_started {
-                                s.text_block_started = true;
-                                s.text_block_index = s.next_block_index;
-                                s.next_block_index += 1;
-                                s.pending.push_back(Ok(make_content_block_start_event(
-                                    s.text_block_index,
-                                )));
-                            }
-                            s.pending.push_back(Ok(make_content_block_delta_event(
-                                s.text_block_index,
-                                &text,
-                            )));
-                        }
-
-                        // Accumulate fragmented tool-call deltas by `index`: open one
-                        // Anthropic tool_use block the first time an index is seen
-                        // (id/name arrive in that first fragment) and stream later
-                        // fragments' arguments into it. Blocks are closed at stream end.
-                        for tc in &tool_calls {
-                            // Some providers send -1 for a single tool call; clamp
-                            // negatives to 0 (matching the official SDKs).
-                            let idx = tc.index.max(0) as u32;
-                            let name = tc.function.as_ref().and_then(|f| f.name.as_deref());
-                            let args = tc.function.as_ref().and_then(|f| f.arguments.as_deref());
-
-                            // Open the block on first sighting of this tool index.
-                            if !s.tool_blocks.iter().any(|(oi, _)| *oi == idx) {
-                                // Close any open thinking/text block before the first
-                                // tool_use block.
-                                if s.thinking_started && !s.thinking_closed {
-                                    s.thinking_closed = true;
-                                    s.pending.push_back(Ok(make_content_block_stop_event(
-                                        s.thinking_index,
-                                    )));
-                                }
-                                if s.text_block_started && !s.text_block_closed {
-                                    s.text_block_closed = true;
-                                    s.pending.push_back(Ok(make_content_block_stop_event(
-                                        s.text_block_index,
-                                    )));
-                                }
-                                let block_index = s.next_block_index;
-                                s.next_block_index += 1;
-                                s.tool_blocks.push((idx, block_index));
-                                s.pending.push_back(Ok(make_tool_use_block_start_event(
-                                    block_index,
-                                    tc.id.as_deref().unwrap_or(""),
-                                    name.unwrap_or(""),
-                                )));
-                            }
-
-                            // Stream this fragment's argument piece into the block.
-                            if let Some(args) = args.filter(|a| !a.is_empty()) {
-                                let block_index = s
-                                    .tool_blocks
-                                    .iter()
-                                    .find(|(oi, _)| *oi == idx)
-                                    .map(|(_, bi)| *bi)
-                                    .unwrap_or(0);
-                                s.pending
-                                    .push_back(Ok(make_input_json_delta_event(block_index, args)));
-                            }
-                        }
-                        // Loop back to drain pending or fetch the next chunk
-                    }
+                    // Loop back to drain pending or fetch the next chunk
+                    Some(Ok(chunk)) => s.on_chunk(&chunk),
                 }
             }
         })
