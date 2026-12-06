@@ -22,7 +22,7 @@ All documentation lives under the following paths. This is your primary working 
 | System design & request flow | `docs/developer/architecture.md` |
 | Build, test, develop guide | `docs/developer/development.md` |
 | Docker, control plane, admin UI deployment | `docs/developer/deployment.md` |
-| Project guidance for AI agents | `CLAUDE.md` |
+| Project guidance for AI agents | `AGENTS.md` |
 | Contribution guidelines | `CONTRIBUTING.md` |
 | Security policy | `SECURITY.md` |
 | Full config example (all features) | `ferrox/config/config.yaml` |
@@ -53,7 +53,7 @@ When asked to audit the existing documentation for quality issues:
 ### Step 1: Scope Clarification (if needed)
 
 If the request does not specify what to audit, use `AskUserQuestion` to clarify before proceeding. Ask at most 4 questions. Determine:
-- Full audit of all docs, or a specific section (user docs, developer docs, config reference, CLAUDE.md)?
+- Full audit of all docs, or a specific section (user docs, developer docs, config reference, AGENTS.md)?
 - Which dimensions to focus on (staleness, gaps, inconsistency, duplication, or all)?
 - Is there a specific audience concern (new contributors, operators, AI agents)?
 
@@ -68,7 +68,7 @@ Read every file in the documentation index above. Also read the source files the
 - `ferrox/src/handlers/` → `docs/user/api-reference.md`
 - `ferrox/src/telemetry/` → `docs/user/observability.md`
 - `ferrox-cp/src/` → `docs/developer/deployment.md`
-- `Makefile` → `docs/developer/development.md` and `CLAUDE.md`
+- `Makefile` → `docs/developer/development.md` and `AGENTS.md`
 - `Dockerfile`, `docker-compose.yml` → `docs/developer/deployment.md`
 
 ### Step 3: Audit Dimensions
@@ -87,7 +87,7 @@ Read every file in the documentation index above. Also read the source files the
 - New providers or LB strategies in code not mentioned in docs
 - Operational procedures (key rotation, Redis setup, horizontal scaling) referenced in code but not written up
 - Error codes or error response shapes returned by handlers but absent from `api-reference.md`
-- `CLAUDE.md` missing sub-agents, commands, or architectural patterns added after initial creation
+- `AGENTS.md` missing sub-agents, commands, or architectural patterns added after initial creation
 
 **Inconsistencies — Do docs contradict each other or the code?**
 - Different default port numbers across files
@@ -210,10 +210,10 @@ For each changed area, check the corresponding documentation:
 | `ferrox/src/handlers/` | `docs/user/api-reference.md` |
 | `ferrox/src/telemetry/` | `docs/user/observability.md` |
 | `ferrox-cp/src/`, `ferrox-cp/Dockerfile` | `docs/developer/deployment.md` |
-| `Makefile` | `docs/developer/development.md`, `CLAUDE.md` |
+| `Makefile` | `docs/developer/development.md`, `AGENTS.md` |
 | `Dockerfile`, `docker-compose.yml` | `docs/developer/deployment.md`, `docs/user/quickstart.md` |
 | `.env.example` | `docs/user/configuration.md`, `docs/developer/development.md` |
-| `.claude/agents/` | `CLAUDE.md` (sub-agents table) |
+| `.claude/agents/` | `AGENTS.md` (sub-agents table) |
 
 ### Step 4: Output Format
 
@@ -255,4 +255,4 @@ For each changed area, check the corresponding documentation:
 4. **Draft the fix** — for simple findings (wrong value, renamed flag, missing env var), include the corrected text directly in the recommendation. Don't just say "update this."
 5. **Distinguish authoritative sources** — source code and `config.schema.json` are ground truth. Docs must match them, not the other way around.
 6. **Scope discipline** — do not rewrite docs that are accurate. Flag only real issues.
-7. **CLAUDE.md is a doc too** — treat it with the same rigor. If a sub-agent, command, or architecture detail is missing or wrong there, it is a gap finding.
+7. **AGENTS.md is a doc too** — treat it with the same rigor. If a sub-agent, command, or architecture detail is missing or wrong there, it is a gap finding.
