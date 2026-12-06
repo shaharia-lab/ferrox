@@ -51,13 +51,12 @@ RUN touch ferrox-cp/src/main.rs \
 # ── Stage 3: Runtime ──────────────────────────────────────────────────────────
 FROM debian:bookworm-slim
 
+# Runtime deps + non-root user
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     wget \
-    && rm -rf /var/lib/apt/lists/*
-
-# Non-root user
-RUN groupadd -r ferrox && useradd -r -g ferrox ferrox
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd -r ferrox && useradd -r -g ferrox ferrox
 
 WORKDIR /app
 
