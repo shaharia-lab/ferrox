@@ -38,10 +38,9 @@ impl RateLimitBackend for MemoryBackend {
                 if allowed {
                     RATELIMIT_ALLOWED_TOTAL.with_label_values(&["memory"]).inc();
                     return Ok(());
-                } else {
-                    RATELIMIT_DENIED_TOTAL.with_label_values(&["memory"]).inc();
-                    return Err(());
                 }
+                RATELIMIT_DENIED_TOTAL.with_label_values(&["memory"]).inc();
+                return Err(());
             }
         }
 
