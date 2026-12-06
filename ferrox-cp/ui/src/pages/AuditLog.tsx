@@ -23,13 +23,15 @@ function MetadataCell({ meta }: { meta: Record<string, unknown> | undefined }) {
   if (!meta) return <span className="text-gray-400">—</span>
   const preview = JSON.stringify(meta).slice(0, 60)
   const hasMore = JSON.stringify(meta).length > 60
+  const collapsed = hasMore ? `${preview}…` : preview
+  const label = open ? JSON.stringify(meta, null, 2) : collapsed
   return (
     <div>
       <button
         className="text-left text-xs font-mono text-gray-500 hover:text-gray-800 flex items-center gap-1 cursor-pointer"
         onClick={() => setOpen((v) => !v)}
       >
-        {open ? JSON.stringify(meta, null, 2) : preview + (hasMore ? '…' : '')}
+        {label}
         {hasMore && (
           <ChevronDown
             className={`h-3 w-3 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`}
