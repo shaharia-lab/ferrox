@@ -5,19 +5,22 @@ use axum::{
     body::Bytes,
     extract::{Extension, State},
     http::StatusCode,
-    response::{IntoResponse, Response, Sse, sse::KeepAlive},
+    response::{
+        IntoResponse, Response, Sse,
+        sse::{Event, KeepAlive},
+    },
 };
 use futures::StreamExt as _;
 use uuid::Uuid;
 
 use crate::anthropic_types::{
-    AnthropicMessagesRequest, openai_stream_to_anthropic_sse, to_anthropic_response,
-    to_chat_completion_request,
+    AnthropicMessagesRequest, anthropic_error_frame, openai_stream_to_anthropic_sse,
+    to_anthropic_response, to_chat_completion_request,
 };
 use crate::budget_enforcer::BudgetReservation;
 use crate::classifier::{ClassifierInput, skip_requested};
 use crate::error::ProxyError;
-use crate::handlers::chat::{dispatch_non_stream, dispatch_stream, is_model_allowed};
+use crate::handlers::chat::{dispatch, is_model_allowed};
 use crate::handlers::finalize::{
     RequestFinalizer, Surface, record_error_count, record_error_metrics,
 };
@@ -162,70 +165,149 @@ pub async fn anthropic_messages(
         "Dispatching Anthropic-format request"
     );
 
-    if is_streaming {
-        let msg_id = format!("msg_{}", Uuid::new_v4().simple());
+    // Only one of the paths below builds a finalizer; the clone is a
+    // refcount bump, and the reservation's claim settles it once.
+    let reservation = reservation.map(|Extension(r)| r);
+    let finalizer = |provider_name, model_id| {
+        RequestFinalizer::new(
+            &state,
+            &ctx,
+            reservation.clone(),
+            model_alias.to_string(),
+            provider_name,
+            model_id,
+            start,
+            Surface::Anthropic,
+        )
+        .with_routing(decision.routing_record())
+    };
+    let internal_req = &internal_req;
 
-        match dispatch_stream(pool, &internal_req, retry_config).await {
-            Ok((stream, provider_name, model_id)) => {
-                let finalizer = RequestFinalizer::new(
-                    &state,
-                    &ctx,
-                    reservation.map(|Extension(r)| r),
-                    model_alias.to_string(),
-                    provider_name,
-                    model_id,
-                    start,
-                    Surface::Anthropic,
-                )
-                .with_routing(decision.routing_record());
+    if is_streaming {
+        let served = dispatch(
+            pool,
+            retry_config,
+            true,
+            |_| None,
+            |provider, model_id| async move {
+                if provider.supports_native_anthropic() {
+                    provider
+                        .anthropic_messages_stream(internal_req, &model_id)
+                        .await
+                        .map(Served::Native)
+                } else {
+                    provider
+                        .chat_stream(internal_req, &model_id)
+                        .await
+                        .map(Served::Translated)
+                }
+            },
+        )
+        .await;
+        let sse_stream = match served {
+            Ok((Served::Native(events), provider_name, model_id)) => {
+                // The upstream's own events, verbatim but for `model` on
+                // `message_start`. The finalizer reads usage from
+                // `message_delta` and holds `message_stop` back until the
+                // request is settled; an upstream failure part-way ends the
+                // stream with an `error` event.
+                let model = internal_req.model.clone();
+                finalizer(provider_name, model_id)
+                    .wrap_stream(events)
+                    .map(move |item| {
+                        Ok::<_, ProxyError>(match item {
+                            Ok(event) => {
+                                let event = event.with_message_model(&model);
+                                let frame = Event::default().data(event.data);
+                                match event.event {
+                                    Some(name) => frame.event(name),
+                                    None => frame,
+                                }
+                            }
+                            Err(e) => anthropic_error_frame(&e).into(),
+                        })
+                    })
+                    .boxed()
+            }
+            Ok((Served::Translated(stream), provider_name, model_id)) => {
                 // Meter the OpenAI-format stream before converting it to
                 // Anthropic SSE; the converter drains it before emitting
                 // `message_stop`, so usage is recorded ahead of that frame.
-                let anthropic_stream = openai_stream_to_anthropic_sse(
+                let msg_id = format!("msg_{}", Uuid::new_v4().simple());
+                openai_stream_to_anthropic_sse(
                     internal_req.model.clone(),
                     msg_id,
-                    finalizer.wrap_stream(stream).boxed(),
-                );
-
-                // Return a silent SSE comment; Anthropic SDK ignores it.
-                let sse_stream = anthropic_stream.chain(futures::stream::once(async {
-                    Ok::<_, ProxyError>(axum::response::sse::Event::default().comment("done"))
-                }));
-
-                Ok(decision.with_routed_model_header(
-                    Sse::new(sse_stream)
-                        .keep_alive(KeepAlive::default())
-                        .into_response(),
-                ))
+                    finalizer(provider_name, model_id)
+                        .wrap_stream(stream)
+                        .boxed(),
+                )
+                .boxed()
             }
             Err(e) => {
                 record_error_count(model_alias, "", &e);
-                Ok(proxy_error_to_anthropic_response(&e))
+                return Ok(proxy_error_to_anthropic_response(&e));
             }
-        }
+        };
+
+        // Return a silent SSE comment; Anthropic SDK ignores it.
+        let sse_stream = sse_stream.chain(futures::stream::once(async {
+            Ok::<_, ProxyError>(Event::default().comment("done"))
+        }));
+
+        Ok(decision.with_routed_model_header(
+            Sse::new(sse_stream)
+                .keep_alive(KeepAlive::default())
+                .into_response(),
+        ))
     } else {
-        match dispatch_non_stream(pool, &internal_req, retry_config).await {
-            Ok((resp, provider_name, model_id)) => {
-                RequestFinalizer::new(
-                    &state,
-                    &ctx,
-                    reservation.map(|Extension(r)| r),
-                    model_alias.to_string(),
-                    provider_name,
-                    model_id,
-                    start,
-                    Surface::Anthropic,
-                )
-                .with_routing(decision.routing_record())
-                .finish(resp.usage.as_ref())
-                .await;
-                Ok(decision
-                    .with_routed_model_header(Json(to_anthropic_response(resp)).into_response()))
+        let served = dispatch(
+            pool,
+            retry_config,
+            false,
+            |_| None,
+            |provider, model_id| async move {
+                if provider.supports_native_anthropic() {
+                    provider
+                        .anthropic_messages(internal_req, &model_id)
+                        .await
+                        .map(Served::Native)
+                } else {
+                    provider
+                        .chat(internal_req, &model_id)
+                        .await
+                        .map(Served::Translated)
+                }
+            },
+        )
+        .await;
+        let body = match served {
+            Ok((Served::Native(resp), provider_name, model_id)) => {
+                // The upstream's own message, every content block intact;
+                // only `model` is the gateway's, as on the translated path.
+                let resp = resp.with_model(&model_id);
+                finalizer(provider_name, model_id)
+                    .finish(resp.usage.as_ref())
+                    .await;
+                Json(resp.body).into_response()
+            }
+            Ok((Served::Translated(resp), provider_name, model_id)) => {
+                finalizer(provider_name, model_id)
+                    .finish(resp.usage.as_ref())
+                    .await;
+                Json(to_anthropic_response(resp)).into_response()
             }
             Err(e) => {
                 record_error_metrics(model_alias, "", &e, start);
-                Ok(proxy_error_to_anthropic_response(&e))
+                return Ok(proxy_error_to_anthropic_response(&e));
             }
-        }
+        };
+        Ok(decision.with_routed_model_header(body))
     }
+}
+
+/// What one attempt produced: the upstream's own Anthropic answer (from an
+/// Anthropic-protocol provider), or a chat answer still to be encoded as one.
+enum Served<N, C> {
+    Native(N),
+    Translated(C),
 }

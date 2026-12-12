@@ -354,6 +354,8 @@ List all configured model aliases.
 
 Send a chat request using the Anthropic Messages API format. Ferrox translates it internally and routes it through the same `ModelRouter` as `/v1/chat/completions`, so **any configured model alias works** — not just Anthropic/Claude models.
 
+When the serving target is a `type: anthropic` provider (api.anthropic.com or an Anthropic-compatible upstream such as Z.AI), the request body goes out unchanged except for `model` and `stream`, and the upstream's answer is passed back as it came: every content block in order, thinking `signature`s, `redacted_thinking` blocks and, when streaming, every event including `signature_delta`. So a thinking and tool-use turn can be replayed unchanged. Ferrox sets only `model` (the target's `model_id` on a JSON response, the requested alias on the stream's `message_start`) and reads the token usage. An upstream `error` event, or a stream that ends before `message_stop`, ends the stream with an Anthropic `error` event. On any other provider type, including a failover target, the answer is rebuilt from the translation as below, and thinking signatures and `redacted_thinking` are not kept.
+
 Requires `x-api-key: <virtual-key>` (or `Authorization: Bearer <virtual-key>`).
 
 ### Request
