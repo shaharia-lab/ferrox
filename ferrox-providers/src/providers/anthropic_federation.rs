@@ -580,11 +580,15 @@ mod tests {
     async fn mount_rejection_of(server: &MockServer, token: &str) {
         Mock::given(method("POST"))
             .and(path("/v1/messages"))
-            .and(header("authorization", format!("Bearer {token}").as_str()))
+            .and(header("authorization", bearer(token).as_str()))
             .respond_with(ResponseTemplate::new(401).insert_header("request-id", "req_rejected"))
             .with_priority(1)
             .mount(server)
             .await;
+    }
+
+    fn bearer(token: &str) -> String {
+        format!("Bearer {token}")
     }
 
     async fn requests_to(server: &MockServer, endpoint: &str) -> Vec<Request> {
@@ -665,7 +669,7 @@ mod tests {
         chat(&adapter).await.unwrap();
         assert!(adapter.chat_stream(&request(), "claude-x").await.is_ok());
 
-        assert_eq!(bearers(&server).await, ["Bearer access", "Bearer access"]);
+        assert_eq!(bearers(&server).await, [bearer("access"), bearer("access")]);
         for r in requests_to(&server, "/v1/messages").await {
             assert!(!r.headers.contains_key("x-api-key"));
         }
@@ -771,9 +775,9 @@ mod tests {
         assert_eq!(
             bearers(&server).await,
             [
-                "Bearer access-for-identity-1",
-                "Bearer access-for-identity-1",
-                "Bearer access-for-identity-2"
+                bearer("access-for-identity-1"),
+                bearer("access-for-identity-1"),
+                bearer("access-for-identity-2")
             ],
             "the request that starts a renewal does not wait for it"
         );
@@ -889,8 +893,8 @@ mod tests {
         assert_eq!(
             bearers(&server).await[1..],
             [
-                "Bearer access-for-identity-1",
-                "Bearer access-for-identity-2"
+                bearer("access-for-identity-1"),
+                bearer("access-for-identity-2")
             ]
         );
     }
@@ -908,7 +912,10 @@ mod tests {
         // long after the first has renewed.
         let rejections = std::sync::atomic::AtomicU64::new(0);
         Mock::given(path("/v1/messages"))
-            .and(header("authorization", "Bearer access-for-identity-1"))
+            .and(header(
+                "authorization",
+                bearer("access-for-identity-1").as_str(),
+            ))
             .respond_with(move |_: &Request| {
                 let nth = rejections.fetch_add(1, Ordering::Relaxed);
                 ResponseTemplate::new(401).set_delay(Duration::from_millis(300 * nth))

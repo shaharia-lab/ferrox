@@ -205,6 +205,8 @@ sum by (instance, provider) (rate(ferrox_provider_token_exchanges_total{result="
 unless on (instance, provider) ferrox_provider_token_expiry_timestamp_seconds > time()
 ```
 
+Neither expression covers the API rejecting an access token that has not expired, for example after its federation rule was archived. Alert on the log message `The API rejected a federated access token` for that.
+
 ### Classifier metrics
 
 These exist only for [classified aliases](routing.md#classified-aliases).
