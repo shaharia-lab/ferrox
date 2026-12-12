@@ -3,6 +3,8 @@
 //! credentials) where the failure can be produced on the wire, and on
 //! hand-built SDK errors where it cannot (timeouts, build failures).
 
+use aws_credential_types::credential_fn::provide_credentials_fn;
+use aws_credential_types::provider::SharedCredentialsProvider;
 use aws_sdk_bedrockruntime::error::{ConnectorError, SdkError};
 use aws_sdk_bedrockruntime::operation::converse::ConverseError;
 use futures::StreamExt as _;
@@ -12,6 +14,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::*;
 
 const PROVIDER: &str = "bedrock-test";
+/// Must not appear in any error.
+const PROMPT: &str = "a private prompt";
 const MODEL: &str = "anthropic.claude-3-haiku-20240307-v1:0";
 
 async fn adapter(endpoint: &str) -> BedrockAdapter {
@@ -33,7 +37,7 @@ async fn adapter(endpoint: &str) -> BedrockAdapter {
 fn request() -> ChatCompletionRequest {
     serde_json::from_value(serde_json::json!({
         "model": "claude",
-        "messages": [{"role": "user", "content": "hi"}],
+        "messages": [{"role": "user", "content": PROMPT}],
     }))
     .unwrap()
 }
@@ -43,6 +47,7 @@ fn request() -> ChatCompletionRequest {
 fn bedrock_error(status: u16, error_type: &str, message: &str) -> ResponseTemplate {
     ResponseTemplate::new(status)
         .insert_header("x-amzn-errortype", error_type)
+        .insert_header("x-amzn-requestid", "req-42")
         .insert_header("content-type", "application/json")
         .set_body_json(serde_json::json!({ "message": message }))
 }
@@ -119,6 +124,9 @@ async fn service_errors_keep_their_status_and_modeled_message() {
         let e = chat_error(&server).await;
         assert_provider_error(&e, status, error_type);
         assert_provider_error(&e, status, message);
+        let text = e.to_string();
+        assert_eq!(text.matches(message).count(), 1, "{text}");
+        assert!(text.ends_with("(request id req-42)"), "{text}");
     }
 }
 
@@ -225,11 +233,73 @@ fn timeouts_are_upstream_timeouts() {
     ));
 }
 
+#[tokio::test]
+async fn a_model_timeout_is_an_upstream_timeout() {
+    let response = || bedrock_error(408, "ModelTimeoutException", "too slow");
+    for e in [
+        chat_error(&upstream(response()).await).await,
+        stream_error(&upstream(response()).await).await,
+    ] {
+        assert!(matches!(e, ProxyError::UpstreamTimeout(_)), "{e:?}");
+    }
+}
+
+/// An adapter on `sdk_config`, with nothing from the machine's own AWS setup.
+fn adapter_from(sdk_config: &aws_config::SdkConfig) -> BedrockAdapter {
+    BedrockAdapter {
+        name: PROVIDER.to_string(),
+        client: runtime_client(sdk_config),
+    }
+}
+
+/// Local mistakes: nothing is sent, so nothing is worth retrying.
+#[tokio::test]
+async fn an_unusable_endpoint_is_not_retryable_and_does_not_leak_the_request() {
+    let keys = aws_credential_types::Credentials::new("a", "s", None, None, "test");
+    let no_region = adapter_from(
+        &aws_config::SdkConfig::builder()
+            .behavior_version(aws_config::BehaviorVersion::latest())
+            .credentials_provider(SharedCredentialsProvider::new(keys))
+            .build(),
+    );
+    let bad_url = adapter("not a uri").await;
+
+    for (adapter, reason) in [(no_region, "Missing Region"), (bad_url, "invalid uri")] {
+        match adapter.chat(&request(), MODEL).await.unwrap_err() {
+            ProxyError::AwsError(message) => {
+                assert!(message.contains(reason), "{message}");
+                assert!(!message.contains(PROMPT), "{message}");
+            }
+            other => panic!("{reason}: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn credentials_that_cannot_be_loaded_are_unavailable() {
+    let expired =
+        provide_credentials_fn(|| async { Err(CredentialsError::not_loaded("expired session")) });
+    let adapter = adapter_from(
+        &aws_config::SdkConfig::builder()
+            .behavior_version(aws_config::BehaviorVersion::latest())
+            .region(Region::new("us-east-1"))
+            .endpoint_url("http://127.0.0.1:1")
+            .credentials_provider(SharedCredentialsProvider::new(expired))
+            .build(),
+    );
+    let e = adapter.chat(&request(), MODEL).await.unwrap_err();
+    assert!(
+        matches!(&e, ProxyError::CredentialUnavailable { provider, message }
+            if provider == PROVIDER && message.contains("expired session")),
+        "{e:?}"
+    );
+}
+
 #[test]
 fn failed_dispatch_is_a_retryable_502() {
     for failure in [
         ConnectorError::io("connection reset".into()),
-        ConnectorError::other("could not load credentials".into(), None),
+        ConnectorError::other("something unexpected".into(), None),
     ] {
         match map(SdkError::dispatch_failure(failure)) {
             ProxyError::ProviderError { status, .. } => assert_eq!(status, 502),

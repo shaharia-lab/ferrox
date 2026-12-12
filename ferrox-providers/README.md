@@ -40,9 +40,11 @@ Anthropic Workload Identity Federation:
 `ProviderConfig::federation`, `ProxyError::CredentialUnavailable` and
 `ProviderAdapter::credential_stats`; building `ProviderConfig` as a struct literal
 or matching `ProxyError` exhaustively needs the new field or arm, and a federated
-provider must be called from a Tokio runtime. Each is a plain git tag, **not** a
-GitHub Release, and is versioned independently of Ferrox's own `v*` gateway
-releases.
+provider must be called from a Tokio runtime. Version 0.5.1 reports Bedrock
+failures with the same `ProxyError` variants as the other adapters instead of
+`AwsError` for all of them, and turns the AWS SDK's own retries off. Each is a
+plain git tag, **not** a GitHub Release, and is versioned independently of
+Ferrox's own `v*` gateway releases.
 
 The crate is not on crates.io yet, so a git dependency is the only way to consume
 it. To track work that has landed on `main` but is not yet tagged, pin a commit

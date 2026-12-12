@@ -13,6 +13,8 @@
 
 use async_trait::async_trait;
 use aws_config::Region;
+use aws_credential_types::provider::error::CredentialsError;
+use aws_sdk_bedrockruntime::operation::RequestId;
 use aws_sdk_bedrockruntime::types::{
     AnyToolChoice, AutoToolChoice, CachePointBlock, CachePointType, ContentBlock,
     ContentBlockDelta, ContentBlockStart, ConversationRole, ConverseOutput, ConverseStreamOutput,
@@ -879,16 +881,37 @@ fn build_err(e: aws_smithy_types::error::operation::BuildError) -> ProxyError {
     ProxyError::AwsError(format!("Bedrock request build failed: {e}"))
 }
 
-/// Turn an AWS SDK error into a `ProxyError` carrying the full modeled message.
-///
-/// `SdkError::to_string()` collapses service errors to a bare `"service error"`;
-/// `DisplayErrorContext` walks the source chain so the actual Bedrock message
-/// (e.g. `ResourceNotFoundException: ...`) reaches the client and the logs.
+/// An AWS SDK error as a `ProxyError` carrying the modeled Bedrock message.
 fn aws_err<E: std::error::Error + 'static>(e: E) -> ProxyError {
-    ProxyError::AwsError(format!(
-        "{}",
-        aws_smithy_types::error::display::DisplayErrorContext(e)
-    ))
+    ProxyError::AwsError(error_chain(&e))
+}
+
+/// An error and its causes, outermost first.
+///
+/// `SdkError::to_string()` collapses service errors to a bare `"service error"`,
+/// so the actual Bedrock message (e.g. `ResourceNotFoundException: ...`) is only
+/// in the causes. The SDK's own `DisplayErrorContext` shows them too, but also
+/// appends a debug dump that can hold the request, prompt included.
+fn error_chain(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut texts: Vec<String> = causes(e).map(ToString::to_string).collect();
+    // An operation error shows the same text as the modeled error it wraps.
+    texts.dedup();
+    texts.join(": ")
+}
+
+/// An error followed by its causes.
+fn causes<'a>(
+    e: &'a (dyn std::error::Error + 'static),
+) -> impl Iterator<Item = &'a (dyn std::error::Error + 'static)> {
+    std::iter::successors(Some(e), |e| e.source())
+}
+
+/// Whether the SDK could not work out where to send the request. It has two
+/// errors for that: its endpoint rules raise one (a missing region), and
+/// applying the endpoint to the request the other (an invalid URL).
+fn is_endpoint_error(e: &(dyn std::error::Error + 'static)) -> bool {
+    e.is::<aws_smithy_http::endpoint::ResolveEndpointError>()
+        || e.is::<aws_smithy_runtime_api::client::endpoint::error::ResolveEndpointError>()
 }
 
 /// Classify a failed Bedrock call the way the HTTP adapters classify theirs,
@@ -898,16 +921,20 @@ fn aws_err<E: std::error::Error + 'static>(e: E) -> ProxyError {
 /// * a service error, or a response the SDK could not read, keeps the HTTP
 ///   status Bedrock answered with ([`ProxyError::ProviderError`]); an
 ///   unreadable response without an error status is a 502;
-/// * a timeout, including a connect timeout, is [`ProxyError::UpstreamTimeout`];
-/// * a request that never reached Bedrock (connection refused or reset, DNS,
-///   credentials that could not be resolved) is a retryable 502
-///   [`ProxyError::ProviderError`];
-/// * a request the SDK could not build, or a dispatch it rejects as a user
-///   error, stays a non-retryable [`ProxyError::AwsError`].
+/// * a timeout, including a connect timeout and Bedrock's own 408
+///   (`ModelTimeoutException`), is [`ProxyError::UpstreamTimeout`];
+/// * a request that never reached Bedrock (connection refused or reset, DNS)
+///   is a retryable 502 [`ProxyError::ProviderError`];
+/// * credentials that could not be loaded are
+///   [`ProxyError::CredentialUnavailable`]: another attempt would not help,
+///   another provider would. A lookup that times out has a private error type,
+///   so it stays a 502;
+/// * a request the SDK could not build or address, or a dispatch it rejects as
+///   a user error, stays a non-retryable [`ProxyError::AwsError`].
 ///
-/// The message is always the full error chain, so the modeled Bedrock message
-/// (e.g. `ThrottlingException: Too many requests`) reaches the client and the
-/// logs as before. Errors inside a stream that has already started are not
+/// The message is the error chain, so the modeled Bedrock message (e.g.
+/// `ThrottlingException: Too many requests`) reaches the client and the logs.
+/// It never holds the request. Errors inside a stream that has already started are not
 /// mapped here; they stay [`aws_err`].
 fn sdk_err<E>(
     provider: &str,
@@ -921,16 +948,38 @@ where
 {
     use aws_sdk_bedrockruntime::error::SdkError;
 
-    let message = format!(
-        "{}",
-        aws_smithy_types::error::display::DisplayErrorContext(&e)
-    );
+    let mut message = error_chain(&e);
+    // What AWS support asks for. An unmodeled error already shows it.
+    if let Some(id) = e.request_id().filter(|id| !message.contains(id)) {
+        message = format!("{message} (request id {id})");
+    }
+    if let SdkError::DispatchFailure(f) = &e
+        && let Some(cause) = f.as_connector_error().and_then(std::error::Error::source)
+    {
+        if is_endpoint_error(cause) {
+            // Only the root cause: the text of an invalid `endpoint_url`'s
+            // error quotes the whole request.
+            let root = causes(cause).last().unwrap_or(cause);
+            return ProxyError::AwsError(format!(
+                "no usable Bedrock endpoint, check aws.region and aws.endpoint_url: {root}"
+            ));
+        }
+        if cause.is::<CredentialsError>() {
+            return ProxyError::CredentialUnavailable {
+                provider: provider.to_string(),
+                message,
+            };
+        }
+    }
     let provider_error = |status: u16| ProxyError::ProviderError {
         provider: provider.to_string(),
         status,
         message: message.clone(),
     };
     match &e {
+        SdkError::ServiceError(ctx) if ctx.raw().status().as_u16() == 408 => {
+            ProxyError::UpstreamTimeout(message)
+        }
         SdkError::ServiceError(ctx) => provider_error(error_status(ctx.raw().status().as_u16())),
         SdkError::ResponseError(ctx) => provider_error(error_status(ctx.raw().status().as_u16())),
         SdkError::TimeoutError(_) => ProxyError::UpstreamTimeout(message),
