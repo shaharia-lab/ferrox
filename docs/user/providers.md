@@ -226,6 +226,14 @@ models:
 - Image inputs must be inline base64 `data:` URLs — Converse takes image
   **bytes**, so remote `http(s)` image URLs are skipped (logged as a warning).
 - No `api_key` field is used for Bedrock.
+- Errors are classified like every other provider's: a Bedrock service error
+  keeps its HTTP status and modeled message (e.g. `429` with
+  `ThrottlingException: …`, returned as `provider_error`), so `429`/`5xx` and
+  timeouts are retried and fail over, `403` fails over, and other `4xx` are
+  returned to the client. A connection that could not be made is a retryable
+  `502`. The AWS SDK's own retries are disabled: `defaults.retry` is the only
+  retry policy. A request the SDK could not build, and an error inside a
+  stream that has already started, are still a `502 aws_error`.
 
 ### Prompt caching on Bedrock
 

@@ -50,12 +50,24 @@ impl BedrockAdapter {
         _defaults: &DefaultsConfig,
     ) -> Result<Self, anyhow::Error> {
         let sdk_config = resolve_sdk_config(cfg.aws.as_ref()).await;
-        let client = aws_sdk_bedrockruntime::Client::new(&sdk_config);
         Ok(Self {
             name: cfg.name.clone(),
-            client,
+            client: runtime_client(&sdk_config),
         })
     }
+}
+
+/// Build the Bedrock runtime client with the SDK's own retries turned off.
+///
+/// The gateway's `defaults.retry` is the one retry policy: it retries a target
+/// and then fails over. Left on, the SDK's standard retry mode would retry
+/// throttling and 5xx inside every one of those attempts, multiplying the two
+/// policies and delaying failover.
+fn runtime_client(sdk_config: &aws_config::SdkConfig) -> aws_sdk_bedrockruntime::Client {
+    let conf = aws_sdk_bedrockruntime::config::Builder::from(sdk_config)
+        .retry_config(aws_sdk_bedrockruntime::config::retry::RetryConfig::disabled())
+        .build();
+    aws_sdk_bedrockruntime::Client::from_conf(conf)
 }
 
 /// Resolve an [`aws_config::SdkConfig`] from the provider's `aws` block.
@@ -163,7 +175,7 @@ impl ProviderAdapter for BedrockAdapter {
             call = call.tool_config(tc);
         }
 
-        let out = call.send().await.map_err(aws_err)?;
+        let out = call.send().await.map_err(|e| sdk_err(&self.name, e))?;
 
         Ok(converse_output_to_openai(
             out.output(),
@@ -195,7 +207,11 @@ impl ProviderAdapter for BedrockAdapter {
             call = call.tool_config(tc);
         }
 
-        let mut stream = call.send().await.map_err(aws_err)?.stream;
+        let mut stream = call
+            .send()
+            .await
+            .map_err(|e| sdk_err(&self.name, e))?
+            .stream;
 
         let model_id = model_id.to_string();
         let message_id = format!("chatcmpl-{}", Uuid::new_v4());
@@ -873,6 +889,66 @@ fn aws_err<E: std::error::Error + 'static>(e: E) -> ProxyError {
         "{}",
         aws_smithy_types::error::display::DisplayErrorContext(e)
     ))
+}
+
+/// Classify a failed Bedrock call the way the HTTP adapters classify theirs,
+/// so retry, failover and the circuit breaker treat Bedrock like any other
+/// provider (`ferrox`'s `is_retryable` / `should_failover`):
+///
+/// * a service error, or a response the SDK could not read, keeps the HTTP
+///   status Bedrock answered with ([`ProxyError::ProviderError`]); an
+///   unreadable response without an error status is a 502;
+/// * a timeout, including a connect timeout, is [`ProxyError::UpstreamTimeout`];
+/// * a request that never reached Bedrock (connection refused or reset, DNS,
+///   credentials that could not be resolved) is a retryable 502
+///   [`ProxyError::ProviderError`];
+/// * a request the SDK could not build, or a dispatch it rejects as a user
+///   error, stays a non-retryable [`ProxyError::AwsError`].
+///
+/// The message is always the full error chain, so the modeled Bedrock message
+/// (e.g. `ThrottlingException: Too many requests`) reaches the client and the
+/// logs as before. Errors inside a stream that has already started are not
+/// mapped here; they stay [`aws_err`].
+fn sdk_err<E>(
+    provider: &str,
+    e: aws_sdk_bedrockruntime::error::SdkError<
+        E,
+        aws_sdk_bedrockruntime::config::http::HttpResponse,
+    >,
+) -> ProxyError
+where
+    E: std::error::Error + 'static,
+{
+    use aws_sdk_bedrockruntime::error::SdkError;
+
+    let message = format!(
+        "{}",
+        aws_smithy_types::error::display::DisplayErrorContext(&e)
+    );
+    let provider_error = |status: u16| ProxyError::ProviderError {
+        provider: provider.to_string(),
+        status,
+        message: message.clone(),
+    };
+    match &e {
+        SdkError::ServiceError(ctx) => provider_error(error_status(ctx.raw().status().as_u16())),
+        SdkError::ResponseError(ctx) => provider_error(error_status(ctx.raw().status().as_u16())),
+        SdkError::TimeoutError(_) => ProxyError::UpstreamTimeout(message),
+        SdkError::DispatchFailure(f) if f.is_timeout() => ProxyError::UpstreamTimeout(message),
+        SdkError::DispatchFailure(f) if f.is_user() => ProxyError::AwsError(message),
+        SdkError::DispatchFailure(_) => provider_error(502),
+        _ => ProxyError::AwsError(message),
+    }
+}
+
+/// The status to report for an upstream response: its own when it is an error
+/// status, otherwise 502 (Bedrock answered, but not with anything usable).
+fn error_status(status: u16) -> u16 {
+    if (400..=599).contains(&status) {
+        status
+    } else {
+        502
+    }
 }
 
 /// Flatten a message's content to plain text (text parts concatenated).
@@ -1583,3 +1659,7 @@ mod tests {
         assert!(!supports_cache_points("some.future-model-v1:0"));
     }
 }
+
+#[cfg(test)]
+#[path = "bedrock_error_tests.rs"]
+mod error_tests;

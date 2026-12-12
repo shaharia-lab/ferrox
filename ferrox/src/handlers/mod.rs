@@ -9,6 +9,8 @@ pub mod responses;
 #[cfg(test)]
 mod anthropic_native_tests;
 #[cfg(test)]
+mod bedrock_failover_tests;
+#[cfg(test)]
 mod budget_refund_tests;
 #[cfg(test)]
 mod classified_tests;
