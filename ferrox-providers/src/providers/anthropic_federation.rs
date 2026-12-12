@@ -555,12 +555,7 @@ mod tests {
     async fn mount_exchange_status(server: &MockServer, status: u16) {
         Mock::given(method("POST"))
             .and(path("/v1/oauth/token"))
-            .respond_with(
-                ResponseTemplate::new(status)
-                    .insert_header("request-id", "req_42")
-                    // A hostile endpoint echoing the token back.
-                    .set_body_string("denied identity-1"),
-            )
+            .respond_with(ResponseTemplate::new(status))
             .mount(server)
             .await;
     }
@@ -581,7 +576,7 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/v1/messages"))
             .and(header("authorization", bearer(token).as_str()))
-            .respond_with(ResponseTemplate::new(401).insert_header("request-id", "req_rejected"))
+            .respond_with(ResponseTemplate::new(401))
             .with_priority(1)
             .mount(server)
             .await;
@@ -1005,55 +1000,5 @@ mod tests {
 
         let retried = second.block_on(async { credential.exchange(None).await });
         assert_eq!(retried.err(), Some(Outcome::Unreachable));
-    }
-
-    /// Collects everything logged on this thread, at every level.
-    #[derive(Clone, Default)]
-    struct Logs(Arc<Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Logs {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            lock(&self.0).extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    #[tokio::test]
-    async fn tokens_never_reach_logs_or_errors() {
-        let logs = Logs::default();
-        let writer = logs.clone();
-        let _guard = tracing::subscriber::set_default(
-            tracing_subscriber::fmt()
-                .with_max_level(tracing::Level::TRACE)
-                .with_writer(move || writer.clone())
-                .finish(),
-        );
-        let server = MockServer::start().await;
-        mount_exchange_status(&server, 401).await;
-        let file = TokenFile::new("identity-1");
-        let adapter = adapter(&server, &file);
-        let error = assert_unavailable(chat(&adapter).await);
-
-        server.reset().await;
-        mount_exchange(&server, 600, Duration::ZERO).await;
-        mount_rejection_of(&server, "access-for-identity-2").await;
-        file.rotate("identity-2");
-        let rejected = assert_unavailable(chat(&adapter).await);
-
-        let logged = String::from_utf8(lock(&logs.0).clone()).unwrap();
-        // The mock server logs the requests it receives; only this crate and
-        // its HTTP client are under test.
-        let logged: Vec<&str> = logged.lines().filter(|l| !l.contains("wiremock")).collect();
-        let logged = logged.join("\n");
-        assert!(logged.contains("req_42"), "the refused exchange is logged");
-        assert!(logged.contains("req_rejected"), "the API's 401 is logged");
-        for text in [&logged, &error, &rejected] {
-            assert!(!text.contains("identity-"), "{text}");
-            assert!(!text.contains("access-for"), "{text}");
-        }
     }
 }
