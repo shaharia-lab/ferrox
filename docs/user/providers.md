@@ -231,9 +231,12 @@ models:
   `ThrottlingException: …`, returned as `provider_error`), so `429`/`5xx` and
   timeouts are retried and fail over, `403` fails over, and other `4xx` are
   returned to the client. A connection that could not be made is a retryable
-  `502`. The AWS SDK's own retries are disabled: `defaults.retry` is the only
-  retry policy. A request the SDK could not build, and an error inside a
-  stream that has already started, are still a `502 aws_error`.
+  `502`, and a `408` from a slow model counts as a timeout. AWS credentials that
+  cannot be loaded are not retried but fail over, as a
+  [`credential_unavailable`](api-reference.md) `503`. The AWS SDK's own retries
+  are disabled: `defaults.retry` is the only retry policy. A request the SDK
+  could not build or address (a missing `region`, an invalid `endpoint_url`), and
+  an error inside a stream that has already started, are still a `502 aws_error`.
 
 ### Prompt caching on Bedrock
 

@@ -3,8 +3,13 @@
 //! credentials) where the failure can be produced on the wire, and on
 //! hand-built SDK errors where it cannot (timeouts, build failures).
 
+use aws_config::identity::IdentityCache;
+use aws_credential_types::credential_fn::provide_credentials_fn;
+use aws_credential_types::provider::SharedCredentialsProvider;
+use aws_sdk_bedrockruntime::config::http::HttpResponse;
 use aws_sdk_bedrockruntime::error::{ConnectorError, SdkError};
 use aws_sdk_bedrockruntime::operation::converse::ConverseError;
+use aws_smithy_types::body::SdkBody;
 use futures::StreamExt as _;
 use wiremock::matchers::{method, path_regex};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -12,6 +17,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::*;
 
 const PROVIDER: &str = "bedrock-test";
+/// Must not appear in any error.
+const PROMPT: &str = "a private prompt";
 const MODEL: &str = "anthropic.claude-3-haiku-20240307-v1:0";
 
 async fn adapter(endpoint: &str) -> BedrockAdapter {
@@ -33,7 +40,7 @@ async fn adapter(endpoint: &str) -> BedrockAdapter {
 fn request() -> ChatCompletionRequest {
     serde_json::from_value(serde_json::json!({
         "model": "claude",
-        "messages": [{"role": "user", "content": "hi"}],
+        "messages": [{"role": "user", "content": PROMPT}],
     }))
     .unwrap()
 }
@@ -43,6 +50,7 @@ fn request() -> ChatCompletionRequest {
 fn bedrock_error(status: u16, error_type: &str, message: &str) -> ResponseTemplate {
     ResponseTemplate::new(status)
         .insert_header("x-amzn-errortype", error_type)
+        .insert_header("x-amzn-requestid", "req-42")
         .insert_header("content-type", "application/json")
         .set_body_json(serde_json::json!({ "message": message }))
 }
@@ -119,6 +127,9 @@ async fn service_errors_keep_their_status_and_modeled_message() {
         let e = chat_error(&server).await;
         assert_provider_error(&e, status, error_type);
         assert_provider_error(&e, status, message);
+        let text = e.to_string();
+        assert_eq!(text.matches(message).count(), 1, "{text}");
+        assert!(text.ends_with("(request id req-42)"), "{text}");
     }
 }
 
@@ -225,11 +236,148 @@ fn timeouts_are_upstream_timeouts() {
     ));
 }
 
+#[tokio::test]
+async fn a_model_timeout_is_an_upstream_timeout() {
+    let response = || bedrock_error(408, "ModelTimeoutException", "too slow");
+    for e in [
+        chat_error(&upstream(response()).await).await,
+        stream_error(&upstream(response()).await).await,
+        map(SdkError::response_error(
+            "unreadable",
+            HttpResponse::new(408.try_into().unwrap(), SdkBody::empty()),
+        )),
+    ] {
+        assert!(matches!(e, ProxyError::UpstreamTimeout(_)), "{e:?}");
+    }
+}
+
+/// An adapter on `sdk_config`, with nothing from the machine's own AWS setup.
+fn adapter_from(sdk_config: &aws_config::SdkConfig) -> BedrockAdapter {
+    BedrockAdapter {
+        name: PROVIDER.to_string(),
+        client: runtime_client(sdk_config),
+    }
+}
+
+/// Local mistakes: nothing is sent, so nothing is worth retrying.
+#[tokio::test]
+async fn an_unusable_endpoint_is_not_retryable_and_does_not_leak_the_request() {
+    let keys = aws_credential_types::Credentials::new("a", "s", None, None, "test");
+    let no_region = adapter_from(
+        &aws_config::SdkConfig::builder()
+            .behavior_version(aws_config::BehaviorVersion::latest())
+            .credentials_provider(SharedCredentialsProvider::new(keys))
+            .build(),
+    );
+    let bad_url = adapter("not a uri").await;
+
+    for (adapter, reason) in [(no_region, "Missing Region"), (bad_url, "invalid uri")] {
+        match adapter.chat(&request(), MODEL).await.unwrap_err() {
+            ProxyError::AwsError(message) => {
+                assert!(message.contains(reason), "{message}");
+                assert!(!message.contains(PROMPT), "{message}");
+            }
+            other => panic!("{reason}: {other:?}"),
+        }
+    }
+}
+
+/// With `assume_role`, the STS call that loads the credentials fails first.
+#[tokio::test]
+async fn an_unusable_endpoint_is_recognised_behind_assume_role() {
+    let bad_url: AwsConfig = serde_json::from_value(serde_json::json!({
+        "region": "us-east-1", "endpoint_url": "not a uri",
+        "auth": {"access_key_id": "a", "secret_access_key": "s",
+                 "assume_role": {"role_arn": "arn:aws:iam::123456789012:role/private",
+                                 "external_id": "private-id"}}
+    }))
+    .unwrap();
+    let bad_url = resolve_sdk_config(Some(&bad_url)).await;
+
+    // Built by hand: without a region, `resolve_sdk_config` asks the machine.
+    let keys = aws_credential_types::Credentials::new("a", "s", None, None, "test");
+    let mut base = aws_config::SdkConfig::builder()
+        .behavior_version(aws_config::BehaviorVersion::latest())
+        .credentials_provider(SharedCredentialsProvider::new(keys));
+    base.set_time_source(bad_url.time_source());
+    let base = base.build();
+    let role = aws_config::sts::AssumeRoleProvider::builder("arn:aws:iam::1:role/private")
+        .session_name("ferrox")
+        .configure(&base)
+        .build()
+        .await;
+    let no_region = base
+        .into_builder()
+        .credentials_provider(SharedCredentialsProvider::new(role))
+        .build();
+
+    for (sdk_config, reason) in [(bad_url, "invalid uri"), (no_region, "Missing Region")] {
+        let adapter = adapter_from(&sdk_config);
+        match adapter.chat(&request(), MODEL).await.unwrap_err() {
+            ProxyError::AwsError(message) => {
+                assert!(message.contains(reason), "{message}");
+                assert!(!message.contains("private"), "{message}");
+            }
+            other => panic!("{reason}: {other:?}"),
+        }
+    }
+}
+
+/// The SDK runs one lookup at a time, so most requests here time out waiting
+/// for another's. This also pins the error text `is_credentials_error` relies on.
+#[tokio::test]
+async fn credentials_that_take_too_long_are_unavailable() {
+    let adapter = adapter_from(
+        &aws_config::SdkConfig::builder()
+            .behavior_version(aws_config::BehaviorVersion::latest())
+            .region(Region::new("us-east-1"))
+            .endpoint_url("http://127.0.0.1:1")
+            .identity_cache(
+                IdentityCache::lazy()
+                    .load_timeout(std::time::Duration::from_millis(50))
+                    .build(),
+            )
+            .credentials_provider(SharedCredentialsProvider::new(provide_credentials_fn(
+                std::future::pending,
+            )))
+            .build(),
+    );
+    let request = request();
+    let calls = (0..4).map(|_| adapter.chat(&request, MODEL));
+    for result in futures::future::join_all(calls).await {
+        let e = result.unwrap_err();
+        assert!(
+            matches!(e, ProxyError::CredentialUnavailable { .. }),
+            "{e:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn credentials_that_cannot_be_loaded_are_unavailable() {
+    let expired =
+        provide_credentials_fn(|| async { Err(CredentialsError::not_loaded("expired session")) });
+    let adapter = adapter_from(
+        &aws_config::SdkConfig::builder()
+            .behavior_version(aws_config::BehaviorVersion::latest())
+            .region(Region::new("us-east-1"))
+            .endpoint_url("http://127.0.0.1:1")
+            .credentials_provider(SharedCredentialsProvider::new(expired))
+            .build(),
+    );
+    let e = adapter.chat(&request(), MODEL).await.unwrap_err();
+    assert!(
+        matches!(&e, ProxyError::CredentialUnavailable { provider, message }
+            if provider == PROVIDER && message.contains("expired session")),
+        "{e:?}"
+    );
+}
+
 #[test]
 fn failed_dispatch_is_a_retryable_502() {
     for failure in [
         ConnectorError::io("connection reset".into()),
-        ConnectorError::other("could not load credentials".into(), None),
+        ConnectorError::other("something unexpected".into(), None),
     ] {
         match map(SdkError::dispatch_failure(failure)) {
             ProxyError::ProviderError { status, .. } => assert_eq!(status, 502),
