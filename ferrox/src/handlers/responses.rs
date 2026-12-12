@@ -29,30 +29,30 @@
 use std::time::Instant;
 
 use axum::{
+    Json,
     body::Bytes,
     extract::{Extension, State},
-    http::{header::CONTENT_TYPE, HeaderMap},
+    http::{HeaderMap, header::CONTENT_TYPE},
     response::{
-        sse::{Event, KeepAlive},
         IntoResponse, Response, Sse,
+        sse::{Event, KeepAlive},
     },
-    Json,
 };
 use ferrox_providers::responses_emitter::{
-    native_stream_with_terminal_error, new_response_id, responses_stream_to_sse,
-    to_responses_response, ResponsesEmitter,
+    ResponsesEmitter, native_stream_with_terminal_error, new_response_id, responses_stream_to_sse,
+    to_responses_response,
 };
 use ferrox_providers::responses_types::{
-    reject_native_stateful_features, to_chat_completion_request, ResponsesRequest,
+    ResponsesRequest, reject_native_stateful_features, to_chat_completion_request,
 };
 use futures::StreamExt as _;
 use serde_json::{Map, Value};
 
 use crate::budget_enforcer::BudgetReservation;
-use crate::classifier::{skip_requested, ClassifierInput};
+use crate::classifier::{ClassifierInput, skip_requested};
 use crate::error::ProxyError;
 use crate::handlers::chat::{dispatch, is_model_allowed};
-use crate::handlers::finalize::{record_error_metrics, RequestFinalizer, Surface};
+use crate::handlers::finalize::{RequestFinalizer, Surface, record_error_metrics};
 use crate::lb::{RoutePool, RouteTarget};
 use crate::state::AppState;
 use crate::types::RequestContext;
@@ -363,7 +363,7 @@ mod tests {
     use async_trait::async_trait;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use tokio::sync::mpsc;
     use tower::ServiceExt as _;
 

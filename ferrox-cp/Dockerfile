@@ -12,7 +12,7 @@ COPY ferrox-cp/ui .
 RUN npm run build
 
 # ── Stage 2: Build Rust ────────────────────────────────────────────────────────
-FROM rust:1.94-slim-bookworm AS builder
+FROM rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS builder
 
 # git required for workspace metadata; no protobuf needed by ferrox-cp
 RUN apt-get update && apt-get install -y --no-install-recommends \

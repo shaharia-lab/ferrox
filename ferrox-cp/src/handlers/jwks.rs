@@ -1,12 +1,12 @@
-use axum::extract::State;
-use axum::http::{header, StatusCode};
-use axum::response::IntoResponse;
 use axum::Json;
+use axum::extract::State;
+use axum::http::{StatusCode, header};
+use axum::response::IntoResponse;
 use serde::Serialize;
 use tracing::error;
 use utoipa::ToSchema;
 
-use crate::crypto::jwks::{public_key_to_jwk, Jwk};
+use crate::crypto::jwks::{Jwk, public_key_to_jwk};
 use crate::db::signing_key_repo::SigningKeyRepository;
 use crate::state::CpState;
 
@@ -66,10 +66,10 @@ pub async fn jwks_handler(State(state): State<CpState>) -> impl IntoResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::Router;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use axum::routing::get;
-    use axum::Router;
     use std::sync::Arc;
     use tower::ServiceExt;
 

@@ -177,7 +177,7 @@ fn cap(turns: impl DoubleEndedIterator<Item = Turn>, max_input_chars: usize) -> 
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     use super::*;
 

@@ -299,7 +299,7 @@ mod tests {
     use std::sync::Barrier;
 
     use super::circuit_breaker::CircuitState;
-    use super::test_support::{pool, trip, Reply};
+    use super::test_support::{Reply, pool, trip};
     use super::*;
 
     const STRATEGIES: [&str; 4] = ["round_robin", "weighted", "random", "failover"];

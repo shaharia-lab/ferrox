@@ -482,14 +482,15 @@ mod tests {
         );
 
         // Stop emits nothing (fragments already streamed) and clears state.
-        assert!(p
-            .process(
+        assert!(
+            p.process(
                 "content_block_stop",
                 r#"{"type":"content_block_stop"}"#,
                 "claude-3",
                 "anthropic"
             )
-            .is_empty());
+            .is_empty()
+        );
         assert!(p.pending_tool_id.is_empty());
     }
 
@@ -526,9 +527,10 @@ mod tests {
         let mut p = make_processor();
         let data =
             r#"{"type":"content_block_delta","delta":{"type":"signature_delta","signature":""}}"#;
-        assert!(p
-            .process("content_block_delta", data, "claude-3", "anthropic")
-            .is_empty());
+        assert!(
+            p.process("content_block_delta", data, "claude-3", "anthropic")
+                .is_empty()
+        );
     }
 
     #[test]

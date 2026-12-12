@@ -6,17 +6,17 @@
 //! that served it. An alias in shadow mode, and a request opting out with
 //! `x-ferrox-classifier: skip`, are served by the fallback pool (#196).
 
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tower::ServiceExt as _;
 
 use crate::classifier::test_support::{
-    gateway_config, registry_with, shadowed, Answer, FakeClassifier, Upstream,
+    Answer, FakeClassifier, Upstream, gateway_config, registry_with, shadowed,
 };
 use crate::classifier::{ClassifierError, RouteResolver};
 use crate::config::Config;

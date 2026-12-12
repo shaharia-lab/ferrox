@@ -1,4 +1,4 @@
-use axum::{extract::State, Json};
+use axum::{Json, extract::State};
 
 use crate::state::AppState;
 use crate::types::{ModelObject, ModelsResponse};

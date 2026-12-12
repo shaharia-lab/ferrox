@@ -1,6 +1,6 @@
+use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::Json;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use tracing::{error, info};
@@ -161,10 +161,10 @@ fn api_error(status: StatusCode, msg: &str) -> (StatusCode, Json<serde_json::Val
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::Router;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use axum::routing::{get, post};
-    use axum::Router;
     use std::sync::Arc;
     use tower::ServiceExt;
 

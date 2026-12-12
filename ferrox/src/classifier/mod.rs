@@ -36,7 +36,7 @@ use async_trait::async_trait;
 use crate::config::{ClassifierConfig, ClassifierType};
 
 pub use input::ClassifierInput;
-pub use resolver::{skip_requested, RouteResolver, RoutingRecord};
+pub use resolver::{RouteResolver, RoutingRecord, skip_requested};
 
 /// One option a classifier chooses between.
 #[derive(Debug, Clone, PartialEq, Eq)]

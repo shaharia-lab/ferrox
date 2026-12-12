@@ -4,8 +4,8 @@
 //! surface's own terminal error event, instead of being cut off; a normal
 //! stream is unaffected; and the failure is logged once at WARN and counted.
 
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -243,10 +243,12 @@ async fn chat_stream_malformed_frame_ends_with_a_gateway_error_then_done() {
     let error: serde_json::Value = serde_json::from_str(frames[1]).unwrap();
     assert_eq!(error["error"]["type"], "stream_error");
     assert_eq!(error["error"]["code"], 500);
-    assert!(error["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("Failed to parse OpenAI chunk"));
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Failed to parse OpenAI chunk")
+    );
     assert_eq!(frames[2], "[DONE]");
     assert_eq!(errors_total("se-cut", "stream_error"), 1.0);
 }

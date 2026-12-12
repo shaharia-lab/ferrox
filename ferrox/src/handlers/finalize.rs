@@ -16,7 +16,7 @@
 
 use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{ready, Context, Poll};
+use std::task::{Context, Poll, ready};
 use std::time::Instant;
 
 use futures::future::BoxFuture;
@@ -30,7 +30,7 @@ use crate::error::ProxyError;
 use crate::event_dispatcher::{EventDispatcher, TokenUsageEvent};
 use crate::state::AppState;
 use crate::telemetry::metrics::{
-    self, ACTIVE_STREAMS, ERRORS_TOTAL, REQUESTS_TOTAL, REQUEST_DURATION_SECONDS,
+    self, ACTIVE_STREAMS, ERRORS_TOTAL, REQUEST_DURATION_SECONDS, REQUESTS_TOTAL,
 };
 use crate::types::{ChatCompletionChunk, RequestContext, Usage};
 use crate::usage_writer::{UsageEvent, UsageWriter};

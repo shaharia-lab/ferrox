@@ -1,6 +1,6 @@
+use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
-use axum::Json;
 use serde::Serialize;
 use tracing::{error, info, warn};
 use utoipa::ToSchema;
@@ -238,10 +238,10 @@ fn internal_error() -> (StatusCode, Json<ErrorResponse>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::Router;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use axum::routing::post;
-    use axum::Router;
     use std::sync::Arc;
     use tower::ServiceExt;
 

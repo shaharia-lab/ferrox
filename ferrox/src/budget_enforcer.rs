@@ -1,5 +1,5 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use deadpool_redis::Pool;
@@ -164,11 +164,7 @@ impl BudgetEnforcer for RedisBudgetEnforcer {
             }
             Err(e) => {
                 tracing::warn!(error = %e, client_id = %client_id, "Redis script error in budget reservation");
-                if self.fail_open {
-                    Ok(())
-                } else {
-                    Err(())
-                }
+                if self.fail_open { Ok(()) } else { Err(()) }
             }
         }
     }
@@ -346,10 +342,12 @@ mod tests {
     #[tokio::test]
     async fn noop_enforcer_always_allows() {
         let enforcer = NoopBudgetEnforcer;
-        assert!(enforcer
-            .reserve_tokens("client-1", "daily", 1000, 500)
-            .await
-            .is_ok());
+        assert!(
+            enforcer
+                .reserve_tokens("client-1", "daily", 1000, 500)
+                .await
+                .is_ok()
+        );
         // reconcile should not panic
         enforcer
             .reconcile_tokens("client-1", "daily", 500, 300)

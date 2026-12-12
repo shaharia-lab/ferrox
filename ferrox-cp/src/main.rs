@@ -15,8 +15,8 @@ mod ui;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::routing::{get, post};
 use axum::Router;
+use axum::routing::{get, post};
 use tokio::net::TcpListener;
 use tracing::{error, info};
 
@@ -227,7 +227,7 @@ mod tests {
     use db::signing_key_repo::SigningKeyRepository;
 
     use axum::body::Body;
-    use axum::http::{header, Request, StatusCode};
+    use axum::http::{Request, StatusCode, header};
     use tower::ServiceExt;
 
     /// The full router over a lazy pool that never connects — testable without

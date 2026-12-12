@@ -1,7 +1,7 @@
 [package]
 name = "ferrox-cp"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 description = "Ferrox control plane — key management, tenant administration, JWT signing"
 repository = "https://github.com/shaharia-lab/ferrox"
 license = "MIT"

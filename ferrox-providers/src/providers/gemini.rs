@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::config::{DefaultsConfig, ProviderConfig};
 use crate::error::ProxyError;
-use crate::providers::{parse_sse_stream, ProviderAdapter, ProviderStream};
+use crate::providers::{ProviderAdapter, ProviderStream, parse_sse_stream};
 use crate::types::{
     ChatCompletionChunk, ChatCompletionRequest, ChatCompletionResponse, ChatMessage, Choice,
     ChunkChoice, ChunkDelta, ContentPart, FunctionCall, MessageContent, StopSequences,
@@ -63,14 +63,11 @@ impl GeminiAdapter {
         for msg in &mut resolved.messages {
             if let Some(MessageContent::Parts(parts)) = &mut msg.content {
                 for part in parts.iter_mut() {
-                    if let ContentPart::ImageUrl { image_url, .. } = part {
-                        if !image_url.url.starts_with("data:") {
-                            if let Some(data_url) =
-                                self.fetch_image_as_data_url(&image_url.url).await
-                            {
-                                image_url.url = data_url;
-                            }
-                        }
+                    if let ContentPart::ImageUrl { image_url, .. } = part
+                        && !image_url.url.starts_with("data:")
+                        && let Some(data_url) = self.fetch_image_as_data_url(&image_url.url).await
+                    {
+                        image_url.url = data_url;
                     }
                 }
             }
@@ -1021,10 +1018,12 @@ mod tests {
         let out = gemini_to_openai_response(resp, "gemini");
         let usage = out.usage.expect("usage must be present");
         assert_no_cache_keys(&usage);
-        assert!(serde_json::to_value(&usage)
-            .unwrap()
-            .get("prompt_tokens_details")
-            .is_none());
+        assert!(
+            serde_json::to_value(&usage)
+                .unwrap()
+                .get("prompt_tokens_details")
+                .is_none()
+        );
     }
 
     #[test]

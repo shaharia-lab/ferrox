@@ -1,4 +1,4 @@
-use anyhow::{bail, Context};
+use anyhow::{Context, bail};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::env;
@@ -549,6 +549,13 @@ fn interpolate_yaml(value: &mut serde_yaml::Value) -> Result<(), anyhow::Error> 
 
 /// Replace all `${VAR}` and `${VAR:-default}` occurrences in `s`.
 pub(crate) fn interpolate_env(s: &str) -> Result<String, anyhow::Error> {
+    interpolate_env_with(s, |k| env::var(k))
+}
+
+fn interpolate_env_with<F>(s: &str, lookup: F) -> Result<String, anyhow::Error>
+where
+    F: Fn(&str) -> Result<String, env::VarError>,
+{
     let mut result = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
 
@@ -570,9 +577,9 @@ pub(crate) fn interpolate_env(s: &str) -> Result<String, anyhow::Error> {
             let interpolated = if let Some(pos) = expr.find(":-") {
                 let var_name = &expr[..pos];
                 let default_val = &expr[pos + 2..];
-                env::var(var_name).unwrap_or_else(|_| default_val.to_string())
+                lookup(var_name).unwrap_or_else(|_| default_val.to_string())
             } else {
-                env::var(&expr)
+                lookup(&expr)
                     .with_context(|| format!("Required environment variable '{expr}' is not set"))?
             };
             result.push_str(&interpolated);
@@ -679,14 +686,14 @@ fn validate_model_routing(
         if routing.targets.is_empty() {
             bail!("Model '{}' must have at least one target", m.alias);
         }
-        if routing.strategy == RoutingStrategy::Weighted {
-            if let Some(t) = routing.targets.iter().find(|t| t.weight.is_none()) {
-                bail!(
-                    "Model '{}' uses weighted strategy but target '{}' has no weight",
-                    m.alias,
-                    t.provider
-                );
-            }
+        if routing.strategy == RoutingStrategy::Weighted
+            && let Some(t) = routing.targets.iter().find(|t| t.weight.is_none())
+        {
+            bail!(
+                "Model '{}' uses weighted strategy but target '{}' has no weight",
+                m.alias,
+                t.provider
+            );
         }
         for t in routing.targets.iter().chain(routing.fallback.iter()) {
             if !provider_names.contains(t.provider.as_str()) {
@@ -800,39 +807,53 @@ mod tests {
 
     // ── interpolate_env ───────────────────────────────────────────────────────
 
+    fn env_lookup<'a>(
+        vars: &'a [(&'a str, &'a str)],
+    ) -> impl Fn(&str) -> Result<String, env::VarError> + 'a {
+        move |k| {
+            vars.iter()
+                .find(|(name, _)| *name == k)
+                .map(|(_, v)| (*v).to_string())
+                .ok_or(env::VarError::NotPresent)
+        }
+    }
+
     #[test]
     fn interpolate_env_passthrough_plain_string() {
-        let result = interpolate_env("hello world").unwrap();
+        let result = interpolate_env_with("hello world", env_lookup(&[])).unwrap();
         assert_eq!(result, "hello world");
     }
 
     #[test]
     fn interpolate_env_substitutes_set_var() {
-        std::env::set_var("_FERROX_TEST_VAR", "hello");
-        let result = interpolate_env("value=${_FERROX_TEST_VAR}").unwrap();
-        std::env::remove_var("_FERROX_TEST_VAR");
+        let result = interpolate_env_with(
+            "value=${_FERROX_TEST_VAR}",
+            env_lookup(&[("_FERROX_TEST_VAR", "hello")]),
+        )
+        .unwrap();
         assert_eq!(result, "value=hello");
     }
 
     #[test]
     fn interpolate_env_uses_default_when_var_unset() {
-        std::env::remove_var("_FERROX_MISSING_VAR");
-        let result = interpolate_env("${_FERROX_MISSING_VAR:-default_val}").unwrap();
+        let result =
+            interpolate_env_with("${_FERROX_MISSING_VAR:-default_val}", env_lookup(&[])).unwrap();
         assert_eq!(result, "default_val");
     }
 
     #[test]
     fn interpolate_env_prefers_set_var_over_default() {
-        std::env::set_var("_FERROX_SET_VAR", "real");
-        let result = interpolate_env("${_FERROX_SET_VAR:-fallback}").unwrap();
-        std::env::remove_var("_FERROX_SET_VAR");
+        let result = interpolate_env_with(
+            "${_FERROX_SET_VAR:-fallback}",
+            env_lookup(&[("_FERROX_SET_VAR", "real")]),
+        )
+        .unwrap();
         assert_eq!(result, "real");
     }
 
     #[test]
     fn interpolate_env_error_on_missing_required_var() {
-        std::env::remove_var("_FERROX_REQUIRED_MISSING");
-        let result = interpolate_env("${_FERROX_REQUIRED_MISSING}");
+        let result = interpolate_env_with("${_FERROX_REQUIRED_MISSING}", env_lookup(&[]));
         assert!(result.is_err());
         let msg = result.unwrap_err().to_string();
         assert!(msg.contains("_FERROX_REQUIRED_MISSING"));
@@ -840,24 +861,23 @@ mod tests {
 
     #[test]
     fn interpolate_env_error_on_unclosed_brace() {
-        let result = interpolate_env("${UNCLOSED");
+        let result = interpolate_env_with("${UNCLOSED", env_lookup(&[]));
         assert!(result.is_err());
     }
 
     #[test]
     fn interpolate_env_multiple_refs_in_one_string() {
-        std::env::set_var("_FERROX_A", "foo");
-        std::env::set_var("_FERROX_B", "bar");
-        let result = interpolate_env("${_FERROX_A}-${_FERROX_B}").unwrap();
-        std::env::remove_var("_FERROX_A");
-        std::env::remove_var("_FERROX_B");
+        let result = interpolate_env_with(
+            "${_FERROX_A}-${_FERROX_B}",
+            env_lookup(&[("_FERROX_A", "foo"), ("_FERROX_B", "bar")]),
+        )
+        .unwrap();
         assert_eq!(result, "foo-bar");
     }
 
     #[test]
     fn interpolate_env_empty_default_is_valid() {
-        std::env::remove_var("_FERROX_EMPTY_DEFAULT");
-        let result = interpolate_env("${_FERROX_EMPTY_DEFAULT:-}").unwrap();
+        let result = interpolate_env_with("${_FERROX_EMPTY_DEFAULT:-}", env_lookup(&[])).unwrap();
         assert_eq!(result, "");
     }
 

@@ -1,7 +1,7 @@
 use once_cell::sync::Lazy;
 use prometheus::{
-    register_counter_vec, register_gauge_vec, register_histogram_vec, CounterVec, GaugeVec,
-    HistogramVec, TextEncoder,
+    CounterVec, GaugeVec, HistogramVec, TextEncoder, register_counter_vec, register_gauge_vec,
+    register_histogram_vec,
 };
 
 // ── Request counters / histograms ─────────────────────────────────────────────
@@ -24,7 +24,9 @@ pub static REQUEST_DURATION_SECONDS: Lazy<HistogramVec> = Lazy::new(|| {
         "ferrox_request_duration_seconds",
         "End-to-end request latency in seconds",
         &["provider", "model_alias", "status"],
-        vec![0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0]
+        vec![
+            0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0
+        ]
     )
     .expect("register ferrox_request_duration_seconds")
 });

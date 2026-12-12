@@ -94,9 +94,12 @@ mod tests {
     /// Save the current DATABASE_URL, set fake config vars, return the saved URL.
     fn set_required(database_url: &str, key: &str, admin: &str) -> Option<String> {
         let saved = std::env::var("DATABASE_URL").ok();
-        std::env::set_var("DATABASE_URL", database_url);
-        std::env::set_var("CP_ENCRYPTION_KEY", key);
-        std::env::set_var("CP_ADMIN_KEY", admin);
+        // FIXME: Audit that the environment access only happens in single-threaded code.
+        unsafe { std::env::set_var("DATABASE_URL", database_url) };
+        // FIXME: Audit that the environment access only happens in single-threaded code.
+        unsafe { std::env::set_var("CP_ENCRYPTION_KEY", key) };
+        // FIXME: Audit that the environment access only happens in single-threaded code.
+        unsafe { std::env::set_var("CP_ADMIN_KEY", admin) };
         saved
     }
 
@@ -104,13 +107,19 @@ mod tests {
     /// DB integration tests that run after can still connect.
     fn unset_required(saved_database_url: Option<String>) {
         match saved_database_url {
-            Some(v) => std::env::set_var("DATABASE_URL", v),
-            None => std::env::remove_var("DATABASE_URL"),
+            // FIXME: Audit that the environment access only happens in single-threaded code.
+            Some(v) => unsafe { std::env::set_var("DATABASE_URL", v) },
+            // FIXME: Audit that the environment access only happens in single-threaded code.
+            None => unsafe { std::env::remove_var("DATABASE_URL") },
         }
-        std::env::remove_var("CP_ENCRYPTION_KEY");
-        std::env::remove_var("CP_ADMIN_KEY");
-        std::env::remove_var("CP_ISSUER");
-        std::env::remove_var("CP_PORT");
+        // FIXME: Audit that the environment access only happens in single-threaded code.
+        unsafe { std::env::remove_var("CP_ENCRYPTION_KEY") };
+        // FIXME: Audit that the environment access only happens in single-threaded code.
+        unsafe { std::env::remove_var("CP_ADMIN_KEY") };
+        // FIXME: Audit that the environment access only happens in single-threaded code.
+        unsafe { std::env::remove_var("CP_ISSUER") };
+        // FIXME: Audit that the environment access only happens in single-threaded code.
+        unsafe { std::env::remove_var("CP_PORT") };
     }
 
     #[test]
@@ -130,8 +139,10 @@ mod tests {
         let _lock = ENV_LOCK.lock().unwrap();
         let key = "b".repeat(64);
         let saved = set_required("postgres://localhost/test", &key, "k");
-        std::env::set_var("CP_ISSUER", "https://my-issuer");
-        std::env::set_var("CP_PORT", "8443");
+        // FIXME: Audit that the environment access only happens in single-threaded code.
+        unsafe { std::env::set_var("CP_ISSUER", "https://my-issuer") };
+        // FIXME: Audit that the environment access only happens in single-threaded code.
+        unsafe { std::env::set_var("CP_PORT", "8443") };
         let cfg = CpConfig::from_env().expect("should succeed");
         assert_eq!(cfg.cp_issuer, "https://my-issuer");
         assert_eq!(cfg.port, 8443);
@@ -142,10 +153,13 @@ mod tests {
     fn from_env_fails_when_database_url_missing() {
         let _lock = ENV_LOCK.lock().unwrap();
         let saved = std::env::var("DATABASE_URL").ok();
-        std::env::remove_var("DATABASE_URL");
+        // FIXME: Audit that the environment access only happens in single-threaded code.
+        unsafe { std::env::remove_var("DATABASE_URL") };
         let key = "c".repeat(64);
-        std::env::set_var("CP_ENCRYPTION_KEY", &key);
-        std::env::set_var("CP_ADMIN_KEY", "k");
+        // FIXME: Audit that the environment access only happens in single-threaded code.
+        unsafe { std::env::set_var("CP_ENCRYPTION_KEY", &key) };
+        // FIXME: Audit that the environment access only happens in single-threaded code.
+        unsafe { std::env::set_var("CP_ADMIN_KEY", "k") };
         let err = CpConfig::from_env().unwrap_err();
         assert!(err.to_string().contains("DATABASE_URL"));
         unset_required(saved);

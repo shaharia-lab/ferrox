@@ -414,18 +414,18 @@ fn apply_cache_point_policy(
 /// field and any `role: "system"` messages contribute a block, in order.
 fn build_system(req: &ChatCompletionRequest) -> Vec<SystemContentBlock> {
     let mut blocks = Vec::new();
-    if let Some(s) = &req.system {
-        if !s.is_empty() {
-            blocks.push(SystemContentBlock::Text(s.clone()));
-            // A breakpoint on the system prompt arrives at request level (the
-            // internal `system` is a flat string) — see `types::
-            // ANTHROPIC_SYSTEM_CACHE_CONTROL`. Terminate the span here.
-            if req
-                .extra
-                .contains_key(crate::types::ANTHROPIC_SYSTEM_CACHE_CONTROL)
-            {
-                blocks.push(SystemContentBlock::CachePoint(cache_point()));
-            }
+    if let Some(s) = &req.system
+        && !s.is_empty()
+    {
+        blocks.push(SystemContentBlock::Text(s.clone()));
+        // A breakpoint on the system prompt arrives at request level (the
+        // internal `system` is a flat string) — see `types::
+        // ANTHROPIC_SYSTEM_CACHE_CONTROL`. Terminate the span here.
+        if req
+            .extra
+            .contains_key(crate::types::ANTHROPIC_SYSTEM_CACHE_CONTROL)
+        {
+            blocks.push(SystemContentBlock::CachePoint(cache_point()));
         }
     }
     for m in &req.messages {
@@ -479,10 +479,10 @@ fn build_message_entries(
             }
             "assistant" => {
                 let mut blocks = Vec::new();
-                if let Some(MessageContent::Text(t)) = &m.content {
-                    if !t.is_empty() {
-                        blocks.push(ContentBlock::Text(t.clone()));
-                    }
+                if let Some(MessageContent::Text(t)) = &m.content
+                    && !t.is_empty()
+                {
+                    blocks.push(ContentBlock::Text(t.clone()));
                 }
                 if let Some(tcs) = &m.tool_calls {
                     for tc in tcs {
@@ -607,10 +607,10 @@ fn build_inference(req: &ChatCompletionRequest, model_id: &str) -> InferenceConf
         ic = ic.temperature(t);
     }
     let drop_top_p = req.temperature.is_some() && model_id.contains("claude");
-    if let Some(p) = req.top_p {
-        if !drop_top_p {
-            ic = ic.top_p(p);
-        }
+    if let Some(p) = req.top_p
+        && !drop_top_p
+    {
+        ic = ic.top_p(p);
     }
     if let Some(stop) = &req.stop {
         let seqs = match stop {
@@ -681,10 +681,10 @@ fn build_tool_config(
     let mut tc = ToolConfiguration::builder().set_tools(Some(tools));
 
     // Llama 3.1 on Bedrock does not support toolChoice; omit it there.
-    if !model_id.contains("llama3-1") {
-        if let Some(choice) = map_tool_choice(req.tool_choice.as_ref())? {
-            tc = tc.tool_choice(choice);
-        }
+    if !model_id.contains("llama3-1")
+        && let Some(choice) = map_tool_choice(req.tool_choice.as_ref())?
+    {
+        tc = tc.tool_choice(choice);
     }
 
     Ok(Some(tc.build().map_err(build_err)?))

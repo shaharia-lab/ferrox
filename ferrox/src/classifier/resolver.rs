@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, Context as _};
+use anyhow::{Context as _, anyhow};
 use axum::http::{HeaderMap, HeaderValue};
 use axum::response::Response;
 use sha2::Sha256;
@@ -16,8 +16,8 @@ use super::{
 };
 use crate::config::Config;
 use crate::error::ProxyError;
-use crate::lb::circuit_breaker::CircuitBreaker;
 use crate::lb::RoutePool;
+use crate::lb::circuit_breaker::CircuitBreaker;
 use crate::router::ModelRouter;
 use crate::telemetry::metrics::{CLASSIFIER_DECISIONS_TOTAL, CLASSIFIER_DURATION_SECONDS};
 
@@ -155,10 +155,10 @@ impl RouteDecision<'_> {
     /// is returned untouched, as is one whose served alias cannot be a
     /// header value.
     pub fn with_routed_model_header(&self, mut response: Response) -> Response {
-        if self.classification.is_some() {
-            if let Ok(alias) = HeaderValue::from_str(self.served_alias()) {
-                response.headers_mut().insert(ROUTED_MODEL_HEADER, alias);
-            }
+        if self.classification.is_some()
+            && let Ok(alias) = HeaderValue::from_str(self.served_alias())
+        {
+            response.headers_mut().insert(ROUTED_MODEL_HEADER, alias);
         }
         response
     }
@@ -471,7 +471,7 @@ impl RouteResolver {
                     requested_alias: alias,
                     pool,
                     classification: None,
-                })
+                });
             }
             Err(e) => e,
         };
@@ -533,29 +533,34 @@ impl RouteResolver {
         };
         let outcome = if input.turns.is_empty() {
             Err(ClassifierError::NoInput)
-        } else if let Some(permit) = route.breaker.try_acquire() {
-            let answer = route.classifier.classify(&input, &route.tiers);
-            // The call alone: a request the classifier was never asked about
-            // (breaker open, nothing to classify) is not a classifier latency.
-            let called = Instant::now();
-            let outcome = match tokio::time::timeout(route.timeout, answer).await {
-                Ok(outcome) => outcome,
-                Err(_) => Err(ClassifierError::Timeout),
-            };
-            CLASSIFIER_DURATION_SECONDS
-                .with_label_values(&[route.classifier_id.as_str()])
-                .observe(called.elapsed().as_secs_f64());
-            match &outcome {
-                // An answer nobody can use is still a classifier that works.
-                Ok(_) | Err(ClassifierError::UnknownChoice) => permit.success(),
-                Err(ClassifierError::Timeout | ClassifierError::Unavailable(_)) => permit.failure(),
-                // Says nothing about the classifier's health: leave the
-                // breaker as it is.
-                Err(_) => drop(permit),
-            }
-            outcome
         } else {
-            Err(ClassifierError::BreakerOpen)
+            match route.breaker.try_acquire() {
+                Some(permit) => {
+                    let answer = route.classifier.classify(&input, &route.tiers);
+                    // The call alone: a request the classifier was never asked about
+                    // (breaker open, nothing to classify) is not a classifier latency.
+                    let called = Instant::now();
+                    let outcome = match tokio::time::timeout(route.timeout, answer).await {
+                        Ok(outcome) => outcome,
+                        Err(_) => Err(ClassifierError::Timeout),
+                    };
+                    CLASSIFIER_DURATION_SECONDS
+                        .with_label_values(&[route.classifier_id.as_str()])
+                        .observe(called.elapsed().as_secs_f64());
+                    match &outcome {
+                        // An answer nobody can use is still a classifier that works.
+                        Ok(_) | Err(ClassifierError::UnknownChoice) => permit.success(),
+                        Err(ClassifierError::Timeout | ClassifierError::Unavailable(_)) => {
+                            permit.failure();
+                        }
+                        // Says nothing about the classifier's health: leave the
+                        // breaker as it is.
+                        Err(_) => drop(permit),
+                    }
+                    outcome
+                }
+                _ => Err(ClassifierError::BreakerOpen),
+            }
         };
         let decision = route.decision(alias, outcome, start, false);
         // Failures, unknown choices and unsure answers are asked again.
@@ -576,7 +581,7 @@ mod tests {
     use super::*;
     use crate::classifier::input::{Role, Turn};
     use crate::classifier::test_support::{
-        answer, gateway_config, registry_with, shadowed, Answer, FakeClassifier, Upstream,
+        Answer, FakeClassifier, Upstream, answer, gateway_config, registry_with, shadowed,
     };
 
     fn resolver(classifier: &Arc<FakeClassifier>) -> RouteResolver {

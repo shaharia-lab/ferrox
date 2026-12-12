@@ -22,8 +22,8 @@ mod usage_writer;
 use ferrox_providers::{anthropic_types, error, providers, types};
 
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
     Arc,
+    atomic::{AtomicBool, Ordering},
 };
 
 use clap::Parser;

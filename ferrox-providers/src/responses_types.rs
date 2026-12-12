@@ -26,8 +26,8 @@ use std::fmt;
 
 use crate::error::ProxyError;
 use crate::types::{
-    ChatCompletionRequest, ChatMessage, ContentPart, FunctionCall, ImageUrl, MessageContent, Tool,
-    ToolCall, ToolFunction, Usage, PROMPT_TOKENS_DETAILS,
+    ChatCompletionRequest, ChatMessage, ContentPart, FunctionCall, ImageUrl, MessageContent,
+    PROMPT_TOKENS_DETAILS, Tool, ToolCall, ToolFunction, Usage,
 };
 
 // ── Private `extra` keys ─────────────────────────────────────────────────────
@@ -932,10 +932,10 @@ pub fn to_chat_completion_request(
     }
 
     if let Some(text) = &req.text {
-        if let Some(format) = &text.format {
-            if let Some(rf) = response_format(format) {
-                extra.insert("response_format".to_string(), rf);
-            }
+        if let Some(format) = &text.format
+            && let Some(rf) = response_format(format)
+        {
+            extra.insert("response_format".to_string(), rf);
         }
         if let Some(v) = &text.verbosity {
             extra.insert(
@@ -1176,7 +1176,7 @@ fn translate_message(msg: &InputMessage, index: usize) -> Result<ChatMessage, Pr
             return Err(invalid(
                 format!("message role `{other}` is not supported"),
                 format!("input[{index}].role"),
-            ))
+            ));
         }
     };
     let content = translate_content(&msg.content, &format!("input[{index}].content"))?;
@@ -1234,13 +1234,13 @@ fn translate_content(content: &InputContent, param: &str) -> Result<MessageConte
                 return Err(invalid(
                     "`input_file` content is not supported",
                     format!("{param}[{j}]"),
-                ))
+                ));
             }
             InputContentPart::Unknown(kind) => {
                 return Err(invalid(
                     format!("content type `{kind}` is not supported"),
                     format!("{param}[{j}]"),
-                ))
+                ));
             }
         });
     }
@@ -1276,13 +1276,13 @@ fn translate_tools(tools: &[ResponsesTool]) -> Result<(Vec<Tool>, Vec<String>), 
                         "built-in tool `{kind}` is not supported; declare it as a function tool"
                     ),
                     format!("tools[{i}].type"),
-                ))
+                ));
             }
             ResponsesTool::Unknown(kind) => {
                 return Err(invalid(
                     format!("tool type `{kind}` is not supported"),
                     format!("tools[{i}].type"),
-                ))
+                ));
             }
         });
     }
@@ -1294,16 +1294,16 @@ fn translate_tools(tools: &[ResponsesTool]) -> Result<(Vec<Tool>, Vec<String>), 
 /// the description for the model to follow.
 fn custom_tool_as_function(tool: &CustomTool) -> Tool {
     let mut input_schema = serde_json::json!({"type": "string"});
-    if let Some(format) = &tool.format {
-        if format.get("type").and_then(Value::as_str) == Some("grammar") {
-            let syntax = format.get("syntax").and_then(Value::as_str).unwrap_or("");
-            let definition = format
-                .get("definition")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            input_schema["description"] =
-                Value::from(format!("Must match this {syntax} grammar:\n{definition}"));
-        }
+    if let Some(format) = &tool.format
+        && format.get("type").and_then(Value::as_str) == Some("grammar")
+    {
+        let syntax = format.get("syntax").and_then(Value::as_str).unwrap_or("");
+        let definition = format
+            .get("definition")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        input_schema["description"] =
+            Value::from(format!("Must match this {syntax} grammar:\n{definition}"));
     }
     Tool {
         r#type: "function".to_string(),
@@ -2011,10 +2011,12 @@ mod tests {
         let params = f.parameters.as_ref().unwrap();
         assert_eq!(params["properties"]["input"]["type"], "string");
         assert_eq!(params["required"], json!(["input"]));
-        assert!(params["properties"]["input"]["description"]
-            .as_str()
-            .unwrap()
-            .contains("start: x"));
+        assert!(
+            params["properties"]["input"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("start: x")
+        );
         assert_eq!(req.extra[RESPONSES_CUSTOM_TOOLS], json!(["apply_patch"]));
     }
 
@@ -2194,11 +2196,12 @@ mod tests {
         // `ChatCompletionRequest` itself still carries them; the OpenAI adapter
         // strips `_`-prefixed keys (asserted in providers/openai.rs).
         assert!(body.get(RESPONSES_CUSTOM_TOOLS).is_some());
-        assert!(req
-            .extra
-            .keys()
-            .filter(|k| k.starts_with('_'))
-            .all(|k| k.starts_with("_responses_")));
+        assert!(
+            req.extra
+                .keys()
+                .filter(|k| k.starts_with('_'))
+                .all(|k| k.starts_with("_responses_"))
+        );
     }
 
     // ── response / stream types ─────────────────────────────────────────────
@@ -2398,9 +2401,11 @@ mod tests {
         assert_eq!(resp.body, body.as_bytes());
         assert_accounted(resp.usage.as_ref().unwrap());
 
-        assert!(NativeResponse::new(bytes::Bytes::from_static(b"{}"))
-            .usage
-            .is_none());
+        assert!(
+            NativeResponse::new(bytes::Bytes::from_static(b"{}"))
+                .usage
+                .is_none()
+        );
     }
 
     #[test]
@@ -2426,15 +2431,19 @@ mod tests {
         }
 
         let delta = r#"{"type":"response.output_text.delta","delta":"response.completed"}"#;
-        assert!(NativeResponsesEvent::new(None, delta.to_string())
+        assert!(
+            NativeResponsesEvent::new(None, delta.to_string())
+                .usage
+                .is_none()
+        );
+        assert!(
+            NativeResponsesEvent::new(
+                Some("response.output_text.delta".to_string()),
+                delta.to_string()
+            )
             .usage
-            .is_none());
-        assert!(NativeResponsesEvent::new(
-            Some("response.output_text.delta".to_string()),
-            delta.to_string()
-        )
-        .usage
-        .is_none());
+            .is_none()
+        );
     }
 
     #[test]
@@ -2447,13 +2456,17 @@ mod tests {
         assert!(
             matches!(err, ProxyError::InvalidRequest { param: Some(ref p), .. } if p == "store")
         );
-        assert!(reject_native_stateful_features(&req(
-            json!({"model": "m", "input": "x", "store": false})
-        ))
-        .is_ok());
-        assert!(reject_native_stateful_features(&req(
-            json!({"model": "m", "input": "x", "previous_response_id": "resp_1"})
-        ))
-        .is_err());
+        assert!(
+            reject_native_stateful_features(&req(
+                json!({"model": "m", "input": "x", "store": false})
+            ))
+            .is_ok()
+        );
+        assert!(
+            reject_native_stateful_features(&req(
+                json!({"model": "m", "input": "x", "previous_response_id": "resp_1"})
+            ))
+            .is_err()
+        );
     }
 }

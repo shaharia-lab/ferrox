@@ -6,9 +6,9 @@
 /// back to `index.html` so the React router can handle client-side navigation.
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::{header, StatusCode};
+use axum::http::{StatusCode, header};
 use axum::response::Response;
-use include_dir::{include_dir, Dir};
+use include_dir::{Dir, include_dir};
 
 static UI_DIR: Dir = include_dir!("$CARGO_MANIFEST_DIR/ui/dist");
 

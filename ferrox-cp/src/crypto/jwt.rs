@@ -1,5 +1,5 @@
 use chrono::Utc;
-use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -124,7 +124,7 @@ mod tests {
     use crate::crypto::encrypt::encrypt_private_key;
     use crate::crypto::keys::generate_keypair;
     use aws_lc_rs::rsa::PublicKey;
-    use jsonwebtoken::{decode, DecodingKey, Validation};
+    use jsonwebtoken::{DecodingKey, Validation, decode};
 
     /// SPKI DER → PKCS#1 `RSAPublicKey` DER, which `DecodingKey::from_rsa_der`
     /// expects.
@@ -270,8 +270,8 @@ mod tests {
     /// DER) must still sign, and verify against the JWKS the CP publishes for it.
     #[test]
     fn legacy_stored_key_still_signs_and_verifies_via_jwks() {
-        use base64::engine::general_purpose::STANDARD;
         use base64::Engine;
+        use base64::engine::general_purpose::STANDARD;
         let private = STANDARD
             .decode(include_str!("testdata/legacy_private_pkcs1.der.b64").trim())
             .unwrap();

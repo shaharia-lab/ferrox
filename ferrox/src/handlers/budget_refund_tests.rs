@@ -3,18 +3,18 @@
 //! reconciled with actual usage on success, refunded in full on any other
 //! exit — and the model listings reserve nothing.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::response::IntoResponse;
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
-use crate::budget_enforcer::{RecordingBudget, DEFAULT_RESERVE_TOKENS};
+use crate::budget_enforcer::{DEFAULT_RESERVE_TOKENS, RecordingBudget};
 use crate::config::Config;
 use crate::state::AppState;
 
@@ -337,9 +337,11 @@ async fn dropping_the_request_mid_dispatch_refunds_the_reservation() {
                 .oneshot(gw.request("POST", api.path(), api.body("hang", false)));
         // The upstream never answers: the client gives up and the handler
         // future is dropped mid-dispatch, before any finalizer exists.
-        assert!(tokio::time::timeout(Duration::from_millis(200), pending)
-            .await
-            .is_err());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), pending)
+                .await
+                .is_err()
+        );
         assert_eq!(gw.settled().await, gw.once(0), "{api:?}");
     }
 }

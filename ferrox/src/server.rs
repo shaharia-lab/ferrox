@@ -1,10 +1,10 @@
 use axum::{
+    Json, Router,
     extract::{DefaultBodyLimit, Request, State},
-    http::{header, StatusCode},
+    http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
-    Json, Router,
 };
 use std::time::Duration;
 use tower_http::{
@@ -164,8 +164,8 @@ mod tests {
     use crate::config::Config;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
     use tower::ServiceExt; // for `oneshot`
 
     /// Build a minimal `AppState` for router tests. All config fields default

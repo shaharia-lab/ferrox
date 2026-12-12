@@ -1,8 +1,8 @@
+use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::Json;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tracing::{error, info};
@@ -60,15 +60,16 @@ impl CreateClientRequest {
         if self.token_ttl_seconds <= 0 {
             return Err("token_ttl_seconds must be greater than zero");
         }
-        if let Some(budget) = self.token_budget {
-            if budget <= 0 {
-                return Err("token_budget must be greater than zero");
-            }
+        if let Some(budget) = self.token_budget
+            && budget <= 0
+        {
+            return Err("token_budget must be greater than zero");
         }
-        if let Some(ref period) = self.budget_period {
-            if period != "daily" && period != "monthly" {
-                return Err("budget_period must be 'daily' or 'monthly'");
-            }
+        if let Some(ref period) = self.budget_period
+            && period != "daily"
+            && period != "monthly"
+        {
+            return Err("budget_period must be 'daily' or 'monthly'");
         }
         // Budget and period must be set together.
         if self.token_budget.is_some() != self.budget_period.is_some() {
@@ -91,15 +92,16 @@ pub struct UpdateBudgetRequest {
 
 impl UpdateBudgetRequest {
     fn validate(&self) -> Result<(), &'static str> {
-        if let Some(budget) = self.token_budget {
-            if budget <= 0 {
-                return Err("token_budget must be greater than zero");
-            }
+        if let Some(budget) = self.token_budget
+            && budget <= 0
+        {
+            return Err("token_budget must be greater than zero");
         }
-        if let Some(ref period) = self.budget_period {
-            if period != "daily" && period != "monthly" {
-                return Err("budget_period must be 'daily' or 'monthly'");
-            }
+        if let Some(ref period) = self.budget_period
+            && period != "daily"
+            && period != "monthly"
+        {
+            return Err("budget_period must be 'daily' or 'monthly'");
         }
         if self.token_budget.is_some() != self.budget_period.is_some() {
             return Err("token_budget and budget_period must both be set or both be null");
@@ -663,10 +665,10 @@ fn api_error(status: StatusCode, msg: &str) -> (StatusCode, Json<serde_json::Val
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::Router;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use axum::routing::{get, post};
-    use axum::Router;
     use std::sync::Arc;
     use tower::ServiceExt;
 

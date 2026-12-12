@@ -83,12 +83,11 @@ impl JwksCache {
         // Try cache first (if not stale)
         {
             let map = self.inner.read().await;
-            if let Some(cached) = map.get(issuer) {
-                if cached.fetched_at.elapsed() < self.ttl {
-                    if let Some(found) = find_key_in_set(&cached.keys, kid) {
-                        return Some(found);
-                    }
-                }
+            if let Some(cached) = map.get(issuer)
+                && cached.fetched_at.elapsed() < self.ttl
+                && let Some(found) = find_key_in_set(&cached.keys, kid)
+            {
+                return Some(found);
             }
         }
 
@@ -215,7 +214,7 @@ impl JwksCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
@@ -371,10 +370,12 @@ mod tests {
     #[tokio::test]
     async fn cache_returns_none_for_untrusted_issuer() {
         let cache = JwksCache::new(vec![], 300, reqwest::Client::new());
-        assert!(cache
-            .get_decoding_key("https://untrusted.com", None)
-            .await
-            .is_none());
+        assert!(
+            cache
+                .get_decoding_key("https://untrusted.com", None)
+                .await
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -400,20 +401,24 @@ mod tests {
                 oct_jwks(TEST_KID, TEST_SECRET),
             )
             .await;
-        assert!(cache
-            .get_decoding_key(TEST_ISSUER, Some(TEST_KID))
-            .await
-            .is_some());
+        assert!(
+            cache
+                .get_decoding_key(TEST_ISSUER, Some(TEST_KID))
+                .await
+                .is_some()
+        );
     }
 
     #[tokio::test]
     async fn cache_returns_none_when_unseeded_and_server_unreachable() {
         let cache = JwksCache::new(vec![test_issuer_cfg()], 300, reqwest::Client::new());
         // No seed, no server — fetch will fail, stale fallback also empty
-        assert!(cache
-            .get_decoding_key(TEST_ISSUER, Some(TEST_KID))
-            .await
-            .is_none());
+        assert!(
+            cache
+                .get_decoding_key(TEST_ISSUER, Some(TEST_KID))
+                .await
+                .is_none()
+        );
     }
 
     #[tokio::test]

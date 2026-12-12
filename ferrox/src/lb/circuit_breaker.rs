@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use crate::config::CircuitBreakerConfig;
 use crate::telemetry::metrics::{CIRCUIT_BREAKER_STATE, CIRCUIT_BREAKER_TRIPS_TOTAL};
@@ -93,7 +93,7 @@ impl CircuitBreaker {
                 return Some(ProbePermit {
                     breaker: self,
                     probe: false,
-                })
+                });
             }
             CircuitState::Open => {
                 if !self.recovery_elapsed() {
@@ -413,8 +413,8 @@ mod tests {
         assert!(c.try_acquire().is_some()); // HalfOpen, probe granted
 
         c.record_success(); // 1/3
-                            // Release probe so subsequent calls get in
-                            // success_count now 1 but threshold is 3 — still HalfOpen
+        // Release probe so subsequent calls get in
+        // success_count now 1 but threshold is 3 — still HalfOpen
         assert_eq!(c.state(), CircuitState::HalfOpen);
 
         // Simulate two more probes succeeding

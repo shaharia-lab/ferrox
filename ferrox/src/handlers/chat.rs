@@ -4,10 +4,10 @@ use std::time::Instant;
 
 use axum::response::sse::{Event, KeepAlive};
 use axum::{
+    Json,
     extract::{Extension, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response, Sse},
-    Json,
 };
 use ferrox_providers::responses_emitter::{
     strip_thinking_signature, strip_thinking_signature_chunk,
@@ -15,10 +15,10 @@ use ferrox_providers::responses_emitter::{
 use futures::StreamExt;
 
 use crate::budget_enforcer::BudgetReservation;
-use crate::classifier::{skip_requested, ClassifierInput};
+use crate::classifier::{ClassifierInput, skip_requested};
 use crate::config::RetryConfig;
 use crate::error::ProxyError;
-use crate::handlers::finalize::{record_error_metrics, RequestFinalizer, Surface};
+use crate::handlers::finalize::{RequestFinalizer, Surface, record_error_metrics};
 use crate::lb::{RoutePool, RouteTarget};
 use crate::providers::{ProviderAdapter, ProviderStream};
 use crate::retry::{execute_with_retry, should_failover};
@@ -367,7 +367,7 @@ mod tests {
 
     use super::*;
     use crate::lb::circuit_breaker::CircuitState;
-    use crate::lb::test_support::{pool, trip, Reply};
+    use crate::lb::test_support::{Reply, pool, trip};
 
     fn allowed(models: &[&str]) -> Vec<String> {
         models.iter().map(|s| s.to_string()).collect()
