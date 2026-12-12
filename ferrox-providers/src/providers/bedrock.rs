@@ -11,6 +11,8 @@
 //! falling back to the standard AWS default credential chain when no explicit
 //! source is configured. See [`resolve_sdk_config`].
 
+use std::time::Duration;
+
 use async_trait::async_trait;
 use aws_config::Region;
 use aws_credential_types::provider::error::CredentialsError;
@@ -23,11 +25,12 @@ use aws_sdk_bedrockruntime::types::{
     Tool, ToolChoice, ToolConfiguration, ToolInputSchema, ToolResultBlock, ToolResultContentBlock,
     ToolSpecification, ToolUseBlock,
 };
+use aws_smithy_types::timeout::TimeoutConfig;
 use aws_smithy_types::{Blob, Document, Number};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::config::{AwsConfig, DefaultsConfig, ProviderConfig};
+use crate::config::{AwsConfig, DefaultsConfig, ProviderConfig, TimeoutsConfig};
 use crate::error::ProxyError;
 use crate::providers::anthropic_events::{
     make_final_chunk, make_reasoning_chunk, make_text_chunk, make_tool_call_args_chunk,
@@ -49,12 +52,13 @@ pub struct BedrockAdapter {
 impl BedrockAdapter {
     pub async fn new(
         cfg: &ProviderConfig,
-        _defaults: &DefaultsConfig,
+        defaults: &DefaultsConfig,
     ) -> Result<Self, anyhow::Error> {
         let sdk_config = resolve_sdk_config(cfg.aws.as_ref()).await;
+        let timeouts = cfg.timeouts.as_ref().unwrap_or(&defaults.timeouts);
         Ok(Self {
             name: cfg.name.clone(),
-            client: runtime_client(&sdk_config),
+            client: runtime_client(&sdk_config, timeouts),
         })
     }
 }
@@ -65,8 +69,18 @@ impl BedrockAdapter {
 /// and then fails over. Left on, the SDK's standard retry mode would retry
 /// throttling and 5xx inside every one of those attempts, multiplying the two
 /// policies and delaying failover.
-fn runtime_client(sdk_config: &aws_config::SdkConfig) -> aws_sdk_bedrockruntime::Client {
+fn runtime_client(
+    sdk_config: &aws_config::SdkConfig,
+    timeouts: &TimeoutsConfig,
+) -> aws_sdk_bedrockruntime::Client {
+    // The SDK's read timeout bounds the wait for the first response byte.
+    // A slow but active ConverseStream must be able to outlive that budget.
+    let timeout_config = TimeoutConfig::builder()
+        .connect_timeout(Duration::from_secs(timeouts.connect_secs))
+        .read_timeout(Duration::from_secs(timeouts.ttfb_secs))
+        .build();
     let conf = aws_sdk_bedrockruntime::config::Builder::from(sdk_config)
+        .timeout_config(timeout_config)
         .retry_config(aws_sdk_bedrockruntime::config::retry::RetryConfig::disabled())
         .build();
     aws_sdk_bedrockruntime::Client::from_conf(conf)

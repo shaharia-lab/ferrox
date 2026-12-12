@@ -145,6 +145,10 @@ Bedrock model families** — Anthropic Claude, Amazon Nova/Titan, Meta Llama,
 Mistral, Cohere, and others — not just Claude. Tool calling, multimodal image
 inputs (see note below), and streaming all translate through the same path.
 
+Bedrock uses the provider's `timeouts` block, falling back to `defaults.timeouts`.
+`connect_secs` limits connection setup and `ttfb_secs` limits the wait for the
+first response byte. Neither setting limits the duration of an active stream.
+
 ### Minimal (default credential chain)
 
 ```yaml

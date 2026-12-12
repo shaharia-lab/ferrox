@@ -21,8 +21,8 @@ const PROVIDER: &str = "bedrock-test";
 const PROMPT: &str = "a private prompt";
 const MODEL: &str = "anthropic.claude-3-haiku-20240307-v1:0";
 
-async fn adapter(endpoint: &str) -> BedrockAdapter {
-    let cfg: ProviderConfig = serde_json::from_value(serde_json::json!({
+fn provider_config(endpoint: &str) -> ProviderConfig {
+    serde_json::from_value(serde_json::json!({
         "name": PROVIDER,
         "type": "bedrock",
         "aws": {
@@ -31,8 +31,11 @@ async fn adapter(endpoint: &str) -> BedrockAdapter {
             "auth": {"access_key_id": "AKIDTEST", "secret_access_key": "secret"},
         },
     }))
-    .unwrap();
-    BedrockAdapter::new(&cfg, &DefaultsConfig::default())
+    .unwrap()
+}
+
+async fn adapter(endpoint: &str) -> BedrockAdapter {
+    BedrockAdapter::new(&provider_config(endpoint), &DefaultsConfig::default())
         .await
         .unwrap()
 }
@@ -188,6 +191,40 @@ async fn refused_connection_is_a_retryable_502() {
 }
 
 #[tokio::test]
+async fn runtime_timeouts_follow_defaults_and_provider_overrides() {
+    let defaults = DefaultsConfig {
+        timeouts: TimeoutsConfig {
+            connect_secs: 4,
+            ttfb_secs: 21,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut cfg = provider_config("http://127.0.0.1:1");
+    let check = |adapter: BedrockAdapter, connect, ttfb| {
+        let timeouts = adapter
+            .client
+            .config()
+            .timeout_config()
+            .expect("runtime timeouts");
+        assert_eq!(
+            timeouts.connect_timeout(),
+            Some(Duration::from_secs(connect))
+        );
+        assert_eq!(timeouts.read_timeout(), Some(Duration::from_secs(ttfb)));
+        assert_eq!(timeouts.operation_timeout(), None);
+        assert_eq!(timeouts.operation_attempt_timeout(), None);
+    };
+    check(BedrockAdapter::new(&cfg, &defaults).await.unwrap(), 4, 21);
+    cfg.timeouts = Some(TimeoutsConfig {
+        connect_secs: 2,
+        ttfb_secs: 13,
+        ..Default::default()
+    });
+    check(BedrockAdapter::new(&cfg, &defaults).await.unwrap(), 2, 13);
+}
+
+#[tokio::test]
 async fn sdk_retries_are_disabled() {
     let client = adapter("http://127.0.0.1:1").await.client;
     let retry = client
@@ -255,7 +292,7 @@ async fn a_model_timeout_is_an_upstream_timeout() {
 fn adapter_from(sdk_config: &aws_config::SdkConfig) -> BedrockAdapter {
     BedrockAdapter {
         name: PROVIDER.to_string(),
-        client: runtime_client(sdk_config),
+        client: runtime_client(sdk_config, &TimeoutsConfig::default()),
     }
 }
 
