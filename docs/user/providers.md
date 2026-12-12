@@ -58,7 +58,7 @@ A provider has either `api_key` or `federation`, not both. The token is requeste
            readOnly: true
    ```
 
-**Token lifetimes.** By default Anthropic accepts each identity token only once, so a renewal needs the platform to have rotated the file since the last one. Ferrox starts trying to renew halfway through the Claude token's life. Give the rule a lifetime well above the rotation interval: with `expirationSeconds: 600`, set the rule's `token_lifetime_seconds` to `3600`. Anthropic caps the result at twice the identity token's remaining life, so the Claude token lasts about 20 minutes while the file is rotated about every 8 to 10.
+**Token lifetimes.** By default Anthropic accepts each identity token only once, so a renewal needs the platform to have rotated the file since the last one. Ferrox starts trying to renew halfway through the Claude token's life. Give the rule a lifetime well above the rotation interval: with `expirationSeconds: 600`, set the rule's `token_lifetime_seconds` to `3600`. Anthropic caps the result at twice the identity token's remaining life, so the Claude token lasts up to about 20 minutes while the file is rotated about every 8 to 10. Ferrox never sends an identity token twice once Anthropic has answered for it, so the file has to be rotated even if you disable the issuer's `check_jti`.
 
 **One file per provider.** Two providers cannot share an `identity_token_file`. Project a separate token for each.
 
@@ -66,7 +66,12 @@ A provider has either `api_key` or `federation`, not both. The token is requeste
 
 **Restarts.** The Claude token is kept in memory only. If the Ferrox process restarts while the file still holds an identity token it already exchanged, as when a container crashes inside a running pod, this provider is unavailable until the file is rotated. A new pod gets a new identity token and is not affected. Keep `expirationSeconds` short and configure a fallback to limit the effect.
 
-**Troubleshooting.** Anthropic's denials do not say why. Ferrox logs the status and `request_id`; the reason is in the Claude Console under Workload identity, in the authentication history. Neither token is ever logged. See the [credential metrics](observability.md#provider-credential-metrics) for monitoring.
+**Troubleshooting.** Ferrox logs the status and `request_id` of a refused exchange, never the response or either token:
+
+- `400`: an ID in the `federation` block is malformed, or a required one is missing. The Claude Console keeps no record of these.
+- `401`: Anthropic denied the identity token. The reason is in the Claude Console under Workload identity, in the authentication history. If there is no entry, the `federation_rule_id` is usually wrong.
+
+See the [credential metrics](observability.md#provider-credential-metrics) for monitoring.
 
 ---
 

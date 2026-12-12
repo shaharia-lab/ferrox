@@ -10,13 +10,15 @@ flowchart TD
     B -- yes --> C[Send to primary target]
     C --> D{Success?}
     D -- yes --> E[Return response]
-    D -- no, retryable --> F[Record failure on circuit breaker]
+    D -- no, fails over --> F[Record failure on circuit breaker]
     F --> G{Fallback chain empty?}
     G -- no --> H[Try next fallback in order]
     H --> D
     G -- yes --> I[Return 502 Bad Gateway]
     B -- no, all open --> G
 ```
+
+One exception to the `502`: when the primary target failed because Ferrox had no usable [federated credential](providers.md#workload-identity-federation), and the model has no fallback, the client gets a `503`.
 
 ## Classified aliases
 
@@ -205,14 +207,16 @@ defaults:
 
 ### Retryable errors
 
-| Error | Retried? |
-|---|---|
-| Upstream timeout | yes |
-| Circuit open | yes |
-| Provider 5xx | yes |
-| Provider 429 | yes |
-| Stream error | yes |
-| 401, 403, 404 | no |
-| Rate limited (local) | no |
+| Error | Retried on the same target? | Fails over? |
+|---|---|---|
+| Upstream timeout | yes | yes |
+| Circuit open | yes | yes |
+| Provider 5xx | yes | yes |
+| Provider 429 | yes | yes |
+| Stream error | yes | yes |
+| Provider 403 | no | yes |
+| No usable [federated credential](providers.md#workload-identity-federation) | no | yes |
+| Provider 401, 404 | no | no |
+| Rate limited (local) | no | no |
 
-Non-retryable errors are returned immediately without retry or fallback.
+A provider's 403 fails over because some providers report an exhausted plan that way. An error that does not fail over is returned to the client immediately.
