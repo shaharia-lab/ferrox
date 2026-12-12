@@ -1,7 +1,8 @@
 use anyhow::{Context, bail};
 use serde::{Deserialize, Deserializer, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
+use std::path::Path;
 
 /// The provider-facing slice of the configuration lives in `ferrox-providers`
 /// so adapters can be built without depending on the gateway. Re-exported here
@@ -615,6 +616,7 @@ pub(crate) fn validate(config: &Config) -> Result<(), anyhow::Error> {
     validate_classified_aliases(config, &model_aliases, &static_aliases, &classifier_ids)?;
     validate_native_responses(config)?;
     validate_aws_auth(config)?;
+    validate_federation(config)?;
     Ok(())
 }
 
@@ -778,6 +780,32 @@ fn validate_native_responses(config: &Config) -> Result<(), anyhow::Error> {
     Ok(())
 }
 
+/// Workload Identity Federation. The Anthropic adapter checks its own block;
+/// what it cannot see is a block on another provider type, or another provider
+/// using the same file.
+fn validate_federation(config: &Config) -> Result<(), anyhow::Error> {
+    let mut files: HashMap<&Path, &str> = HashMap::new();
+    for p in &config.providers {
+        let Some(federation) = &p.federation else {
+            continue;
+        };
+        if p.provider_type != ProviderType::Anthropic {
+            bail!(
+                "Provider '{}': 'federation' is only supported for type 'anthropic'",
+                p.name
+            );
+        }
+        if let Some(other) = files.insert(Path::new(&federation.identity_token_file), &p.name) {
+            bail!(
+                "Providers '{other}' and '{}' share the identity_token_file '{}'; an identity token can be exchanged only once, so each provider needs its own",
+                p.name,
+                federation.identity_token_file
+            );
+        }
+    }
+    Ok(())
+}
+
 /// AWS credential configuration for Bedrock providers.
 fn validate_aws_auth(config: &Config) -> Result<(), anyhow::Error> {
     for p in &config.providers {
@@ -894,6 +922,7 @@ mod tests {
                 api_key: None,
                 base_url: None,
                 aws: None,
+                federation: None,
                 timeouts: None,
                 circuit_breaker: None,
                 responses: Default::default(),
@@ -936,6 +965,7 @@ mod tests {
             api_key: None,
             base_url: None,
             aws: None,
+            federation: None,
             timeouts: None,
             circuit_breaker: None,
             responses: Default::default(),
@@ -1364,6 +1394,50 @@ models:
             ..AwsConfig::default()
         });
         config
+    }
+
+    fn federated_provider(name: &str, provider_type: &str, file: &str) -> ProviderConfig {
+        serde_json::from_value(serde_json::json!({
+            "name": name, "type": provider_type,
+            "federation": {"identity_token_file": file, "federation_rule_id": "fdrl_1",
+                           "organization_id": "org"}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn validate_accepts_federation_on_anthropic_providers() {
+        let mut config = minimal_config("p", "m");
+        config
+            .providers
+            .push(federated_provider("a", "anthropic", "/run/a"));
+        config
+            .providers
+            .push(federated_provider("b", "anthropic", "/run/b"));
+        validate(&config).unwrap();
+    }
+
+    #[test]
+    fn validate_rejects_federation_on_other_provider_types() {
+        let mut config = minimal_config("p", "m");
+        config
+            .providers
+            .push(federated_provider("g", "gemini", "/run/g"));
+        let err = validate(&config).unwrap_err().to_string();
+        assert!(err.contains("only supported for type 'anthropic'"), "{err}");
+    }
+
+    #[test]
+    fn validate_rejects_a_shared_identity_token_file() {
+        let mut config = minimal_config("p", "m");
+        config
+            .providers
+            .push(federated_provider("a", "anthropic", "/run/token"));
+        config
+            .providers
+            .push(federated_provider("b", "anthropic", "/run/./token"));
+        let err = validate(&config).unwrap_err().to_string();
+        assert!(err.contains("'a' and 'b' share"), "{err}");
     }
 
     #[test]

@@ -266,6 +266,7 @@ ferrox-providers/src/
     mod.rs            ProviderAdapter trait, ProviderRegistry, parse_sse_stream
     anthropic.rs      Anthropic Messages API adapter          [feature: anthropic]
     anthropic_events.rs  Anthropic streaming event processor
+    anthropic_federation.rs  Workload Identity Federation token exchange and renewal
     openai.rs         OpenAI Chat Completions adapter         [feature: openai]
     gemini.rs         Gemini generateContent adapter          [feature: gemini]
     bedrock.rs        AWS Bedrock Converse adapter            [feature: bedrock]
@@ -449,4 +450,4 @@ Selection never claims the probe slot. `RoutePool::select_target` filters the pr
 
 All errors are represented by the `ProxyError` enum. It implements `axum::response::IntoResponse`, which maps each variant to the appropriate HTTP status and an OpenAI-compatible JSON body.
 
-Non-retryable errors (401, 403, 404) short-circuit immediately. Retryable errors (5xx, 429, timeouts) go through the retry + fallback pipeline before producing a final error response.
+Retryable errors (5xx, 429, timeouts, failed connections) go through the retry + fallback pipeline before producing a final error response. An upstream 403 and `CredentialUnavailable` are not retried but still go to the fallbacks. Other errors, such as an upstream 401 or 404, are returned immediately. `is_retryable` and `should_failover` in `ferrox/src/retry.rs` decide.

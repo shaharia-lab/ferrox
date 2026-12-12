@@ -1,8 +1,10 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::StreamExt;
-use reqwest::Client;
+use reqwest::header::AUTHORIZATION;
+use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -13,7 +15,8 @@ use crate::anthropic_types::{
 use crate::config::{DefaultsConfig, ProviderConfig};
 use crate::error::ProxyError;
 use crate::providers::anthropic_events::AnthropicEventProcessor;
-use crate::providers::{ProviderAdapter, ProviderStream, parse_sse_stream};
+use crate::providers::anthropic_federation::FederatedCredential;
+use crate::providers::{CredentialStats, ProviderAdapter, ProviderStream, parse_sse_stream};
 use crate::responses_emitter::RESPONSES_THINKING_SIGNATURE;
 use crate::responses_types::RESPONSES_ANTHROPIC_THINKING_BLOCKS;
 use crate::types::{
@@ -27,20 +30,22 @@ const DEFAULT_MAX_TOKENS: u32 = 4096;
 
 // ── Adapter ──────────────────────────────────────────────────────────────────
 
+/// How requests authenticate: a static key, or a token the adapter obtains and
+/// renews itself.
+enum Credential {
+    ApiKey(String),
+    Federated(Arc<FederatedCredential>),
+}
+
 pub struct AnthropicAdapter {
     name: String,
-    api_key: String,
+    credential: Credential,
     base_url: String,
     client: Client,
 }
 
 impl AnthropicAdapter {
     pub fn new(cfg: &ProviderConfig, defaults: &DefaultsConfig) -> Result<Self, anyhow::Error> {
-        let api_key = cfg
-            .api_key
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("Anthropic provider '{}' requires api_key", cfg.name))?;
-
         let timeouts = cfg.timeouts.as_ref().unwrap_or(&defaults.timeouts);
 
         let client = Client::builder()
@@ -48,19 +53,37 @@ impl AnthropicAdapter {
             .timeout(Duration::from_secs(timeouts.ttfb_secs + 3600)) // generous outer bound
             .build()?;
 
+        let base_url = cfg
+            .base_url
+            .clone()
+            .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
+
+        let credential = match (&cfg.api_key, &cfg.federation) {
+            (Some(key), None) => Credential::ApiKey(key.clone()),
+            (None, Some(federation)) => Credential::Federated(FederatedCredential::new(
+                &cfg.name,
+                federation,
+                &base_url,
+                Duration::from_secs(timeouts.connect_secs),
+            )?),
+            (Some(_), Some(_)) => anyhow::bail!(
+                "Anthropic provider '{}' sets both api_key and federation; use exactly one",
+                cfg.name
+            ),
+            (None, None) => anyhow::bail!(
+                "Anthropic provider '{}' requires api_key or federation",
+                cfg.name
+            ),
+        };
+
         Ok(Self {
             name: cfg.name.clone(),
-            api_key,
-            base_url: cfg
-                .base_url
-                .clone()
-                .unwrap_or_else(|| DEFAULT_BASE_URL.to_string()),
+            credential,
+            base_url,
             client,
         })
     }
-}
 
-impl AnthropicAdapter {
     /// Send `req` to the upstream's `/v1/messages` and return its successful
     /// response; an HTTP error status becomes a [`ProxyError::ProviderError`].
     async fn send(
@@ -68,27 +91,16 @@ impl AnthropicAdapter {
         req: &ChatCompletionRequest,
         model_id: &str,
         stream: bool,
-    ) -> Result<reqwest::Response, ProxyError> {
+    ) -> Result<Response, ProxyError> {
         let extras = extract_anthropic_extras(req, model_id);
         let body = prepare_body(req, model_id, stream, &extras);
-        let url = format!("{}/v1/messages", self.base_url);
-
-        let mut builder = self
-            .client
-            .post(&url)
-            .header("x-api-key", &self.api_key)
-            .header("anthropic-version", ANTHROPIC_VERSION)
-            .header("content-type", "application/json");
-        for (k, v) in &req.extra_headers {
-            builder = builder.header(k.as_str(), v.as_str());
-        }
-        let resp = builder.json(&body).send().await.map_err(|e| {
-            if e.is_timeout() {
-                ProxyError::UpstreamTimeout(e.to_string())
-            } else {
-                ProxyError::HttpClientError(e)
+        let resp = match &self.credential {
+            Credential::ApiKey(key) => {
+                self.post(req, &body, |b| b.header("x-api-key", key))
+                    .await?
             }
-        })?;
+            Credential::Federated(federated) => self.send_federated(req, &body, federated).await?,
+        };
 
         let status = resp.status().as_u16();
         if status >= 400 {
@@ -101,12 +113,74 @@ impl AnthropicAdapter {
         }
         Ok(resp)
     }
+
+    /// A 401 gets one retry with a newly issued token. A second one, or no new
+    /// token to be had, is the gateway's credential failing, not the client's,
+    /// so it is never passed on as a 401.
+    async fn send_federated(
+        &self,
+        req: &ChatCompletionRequest,
+        body: &Value,
+        federated: &Arc<FederatedCredential>,
+    ) -> Result<Response, ProxyError> {
+        let token = federated.token().await?;
+        let resp = self
+            .post(req, body, |b| {
+                b.header(AUTHORIZATION, token.authorization())
+            })
+            .await?;
+        if resp.status() != StatusCode::UNAUTHORIZED {
+            return Ok(resp);
+        }
+
+        federated.warn_rejected(&resp);
+        let token = federated.replace(&token).await?;
+        let resp = self
+            .post(req, body, |b| {
+                b.header(AUTHORIZATION, token.authorization())
+            })
+            .await?;
+        if resp.status() == StatusCode::UNAUTHORIZED {
+            federated.warn_rejected(&resp);
+            return Err(federated.unavailable("the API rejected a newly issued token"));
+        }
+        Ok(resp)
+    }
+
+    async fn post(
+        &self,
+        req: &ChatCompletionRequest,
+        body: &Value,
+        authenticate: impl FnOnce(RequestBuilder) -> RequestBuilder,
+    ) -> Result<Response, ProxyError> {
+        let request = self.client.post(format!("{}/v1/messages", self.base_url));
+        let mut builder = authenticate(request)
+            .header("anthropic-version", ANTHROPIC_VERSION)
+            .header("content-type", "application/json");
+        for (k, v) in &req.extra_headers {
+            builder = builder.header(k.as_str(), v.as_str());
+        }
+        builder.json(body).send().await.map_err(|e| {
+            if e.is_timeout() {
+                ProxyError::UpstreamTimeout(e.to_string())
+            } else {
+                ProxyError::HttpClientError(e)
+            }
+        })
+    }
 }
 
 #[async_trait]
 impl ProviderAdapter for AnthropicAdapter {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn credential_stats(&self) -> Option<CredentialStats> {
+        match &self.credential {
+            Credential::ApiKey(_) => None,
+            Credential::Federated(federated) => Some(federated.stats()),
+        }
     }
 
     async fn chat(
