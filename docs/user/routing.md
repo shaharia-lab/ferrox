@@ -18,7 +18,7 @@ flowchart TD
     B -- no, all open --> G
 ```
 
-One exception to the `502`: when the primary target failed because Ferrox had no usable [federated credential](providers.md#workload-identity-federation), and the model has no fallback, the client gets a `503`.
+One exception to the `502`: when the primary target failed because Ferrox had no usable [federated](providers.md#workload-identity-federation) or AWS credential, and the model has no fallback, the client gets a `503`.
 
 ## Classified aliases
 
@@ -214,7 +214,7 @@ defaults:
 | Provider 5xx | yes | yes |
 | Provider 429 | yes | yes |
 | Provider 403 | no | yes |
-| No usable [federated credential](providers.md#workload-identity-federation) | no | yes |
+| No usable [federated](providers.md#workload-identity-federation) or AWS credential | no | yes |
 | Provider 401, 404 | no | no |
 | Rate limited (local) | no | no |
 | Any error after a stream has started | no | no |

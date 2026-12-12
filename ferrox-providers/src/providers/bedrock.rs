@@ -13,6 +13,9 @@
 
 use async_trait::async_trait;
 use aws_config::Region;
+use aws_config::retry::RetryConfig;
+use aws_credential_types::provider::error::CredentialsError;
+use aws_sdk_bedrockruntime::error::SdkError;
 use aws_sdk_bedrockruntime::types::{
     AnyToolChoice, AutoToolChoice, CachePointBlock, CachePointType, ContentBlock,
     ContentBlockDelta, ContentBlockStart, ConversationRole, ConverseOutput, ConverseStreamOutput,
@@ -21,6 +24,7 @@ use aws_sdk_bedrockruntime::types::{
     Tool, ToolChoice, ToolConfiguration, ToolInputSchema, ToolResultBlock, ToolResultContentBlock,
     ToolSpecification, ToolUseBlock,
 };
+use aws_smithy_types::error::display::DisplayErrorContext;
 use aws_smithy_types::{Blob, Document, Number};
 use serde_json::Value;
 use uuid::Uuid;
@@ -50,12 +54,22 @@ impl BedrockAdapter {
         _defaults: &DefaultsConfig,
     ) -> Result<Self, anyhow::Error> {
         let sdk_config = resolve_sdk_config(cfg.aws.as_ref()).await;
-        let client = aws_sdk_bedrockruntime::Client::new(&sdk_config);
         Ok(Self {
             name: cfg.name.clone(),
-            client,
+            client: runtime_client(&sdk_config),
         })
     }
+}
+
+/// A client that makes one attempt per call. Retrying is the caller's job, as
+/// with every other adapter: the SDK's own attempts would multiply with the
+/// gateway's `defaults.retry`.
+fn runtime_client(sdk_config: &aws_config::SdkConfig) -> aws_sdk_bedrockruntime::Client {
+    aws_sdk_bedrockruntime::Client::from_conf(
+        aws_sdk_bedrockruntime::config::Builder::from(sdk_config)
+            .retry_config(RetryConfig::disabled())
+            .build(),
+    )
 }
 
 /// Resolve an [`aws_config::SdkConfig`] from the provider's `aws` block.
@@ -163,7 +177,7 @@ impl ProviderAdapter for BedrockAdapter {
             call = call.tool_config(tc);
         }
 
-        let out = call.send().await.map_err(aws_err)?;
+        let out = call.send().await.map_err(|e| sdk_err(&self.name, e))?;
 
         Ok(converse_output_to_openai(
             out.output(),
@@ -195,7 +209,11 @@ impl ProviderAdapter for BedrockAdapter {
             call = call.tool_config(tc);
         }
 
-        let mut stream = call.send().await.map_err(aws_err)?.stream;
+        let mut stream = call
+            .send()
+            .await
+            .map_err(|e| sdk_err(&self.name, e))?
+            .stream;
 
         let model_id = model_id.to_string();
         let message_id = format!("chatcmpl-{}", Uuid::new_v4());
@@ -257,7 +275,7 @@ impl ProviderAdapter for BedrockAdapter {
                     },
                     Ok(None) => break,
                     Err(e) => {
-                        yield Err(aws_err(e));
+                        yield Err(stream_err(e));
                         return;
                     }
                 }
@@ -863,16 +881,62 @@ fn build_err(e: aws_smithy_types::error::operation::BuildError) -> ProxyError {
     ProxyError::AwsError(format!("Bedrock request build failed: {e}"))
 }
 
-/// Turn an AWS SDK error into a `ProxyError` carrying the full modeled message.
+/// An error inside a stream that has already started, past any retry.
+fn stream_err<E: std::error::Error + 'static>(e: E) -> ProxyError {
+    ProxyError::AwsError(DisplayErrorContext(e).to_string())
+}
+
+/// Turn an AWS SDK error into the `ProxyError` another provider would report for
+/// the same failure, so that retries, failover and circuit breaking treat
+/// Bedrock like the rest.
 ///
 /// `SdkError::to_string()` collapses service errors to a bare `"service error"`;
 /// `DisplayErrorContext` walks the source chain so the actual Bedrock message
 /// (e.g. `ResourceNotFoundException: ...`) reaches the client and the logs.
-fn aws_err<E: std::error::Error + 'static>(e: E) -> ProxyError {
-    ProxyError::AwsError(format!(
-        "{}",
-        aws_smithy_types::error::display::DisplayErrorContext(e)
-    ))
+fn sdk_err<E: std::error::Error + 'static>(provider: &str, e: SdkError<E>) -> ProxyError {
+    enum Kind {
+        NotSent,
+        NoCredential,
+        Timeout,
+        Status(u16),
+    }
+
+    let kind = match &e {
+        SdkError::ConstructionFailure(_) => Kind::NotSent,
+        SdkError::TimeoutError(_) => Kind::Timeout,
+        SdkError::DispatchFailure(f) if f.is_timeout() => Kind::Timeout,
+        SdkError::DispatchFailure(f) if f.is_user() => Kind::NotSent,
+        SdkError::DispatchFailure(f)
+            if f.as_connector_error()
+                .and_then(std::error::Error::source)
+                .is_some_and(|source| source.is::<CredentialsError>()) =>
+        {
+            Kind::NoCredential
+        }
+        SdkError::ServiceError(s) => match s.raw().status().as_u16() {
+            // Bedrock's ModelTimeoutException.
+            408 => Kind::Timeout,
+            status @ 400.. => Kind::Status(status),
+            // Claims success, but holds no readable answer.
+            _ => Kind::Status(502),
+        },
+        // No connection, or an answer that was cut short.
+        _ => Kind::Status(502),
+    };
+    let message = DisplayErrorContext(e).to_string();
+    match kind {
+        Kind::NotSent => ProxyError::AwsError(message),
+        Kind::NoCredential => ProxyError::CredentialUnavailable {
+            provider: provider.to_string(),
+            message,
+        },
+        Kind::Timeout => ProxyError::UpstreamTimeout(message),
+        Kind::Status(status) => ProxyError::ProviderError {
+            provider: provider.to_string(),
+            status,
+            message,
+        },
+    }
 }
 
 /// Flatten a message's content to plain text (text parts concatenated).
@@ -1581,5 +1645,143 @@ mod tests {
         assert!(!supports_cache_points("meta.llama3-70b-instruct-v1:0"));
         assert!(!supports_cache_points("mistral.mistral-large-2407-v1:0"));
         assert!(!supports_cache_points("some.future-model-v1:0"));
+    }
+
+    // ── Error classification (#284), against a mock endpoint ────────────────
+
+    async fn adapter(endpoint: &str, auth: Value) -> BedrockAdapter {
+        let cfg = serde_json::from_value(serde_json::json!({
+            "name": "bedrock", "type": "bedrock",
+            "aws": {"region": "us-east-1", "endpoint_url": endpoint, "auth": auth}
+        }))
+        .unwrap();
+        BedrockAdapter::new(&cfg, &DefaultsConfig::default())
+            .await
+            .unwrap()
+    }
+
+    fn static_keys() -> Value {
+        serde_json::json!({"access_key_id": "AKIATEST", "secret_access_key": "secret"})
+    }
+
+    fn hello() -> ChatCompletionRequest {
+        serde_json::from_value(serde_json::json!({
+            "model": "m", "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .unwrap()
+    }
+
+    /// Both surfaces' errors for one upstream.
+    async fn errors(adapter: &BedrockAdapter) -> [ProxyError; 2] {
+        [
+            adapter.chat(&hello(), "m").await.unwrap_err(),
+            adapter.chat_stream(&hello(), "m").await.err().unwrap(),
+        ]
+    }
+
+    #[tokio::test]
+    async fn service_errors_keep_their_status_and_message_and_are_sent_once() {
+        for (status, kind) in [
+            (400, "ValidationException"),
+            (403, "AccessDeniedException"),
+            (404, "ResourceNotFoundException"),
+            (429, "ThrottlingException"),
+            (500, "InternalServerException"),
+            (503, "ServiceUnavailableException"),
+        ] {
+            let server = wiremock::MockServer::start().await;
+            wiremock::Mock::given(wiremock::matchers::any())
+                .respond_with(
+                    wiremock::ResponseTemplate::new(status)
+                        .insert_header("x-amzn-errortype", kind)
+                        .set_body_json(serde_json::json!({"message": "the reason"})),
+                )
+                // One request per surface: the SDK does not retry.
+                .expect(2)
+                .mount(&server)
+                .await;
+
+            for e in errors(&adapter(&server.uri(), static_keys()).await).await {
+                match e {
+                    ProxyError::ProviderError {
+                        provider,
+                        status: got,
+                        message,
+                    } => {
+                        assert_eq!((provider.as_str(), got), ("bedrock", status));
+                        assert!(message.contains("the reason"), "{message}");
+                        assert!(message.contains(kind), "{message}");
+                    }
+                    other => panic!("{status}: {other:?}"),
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_model_timeout_is_an_upstream_timeout() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(
+                wiremock::ResponseTemplate::new(408)
+                    .insert_header("x-amzn-errortype", "ModelTimeoutException")
+                    .set_body_json(serde_json::json!({"message": "too slow"})),
+            )
+            .mount(&server)
+            .await;
+        for e in errors(&adapter(&server.uri(), static_keys()).await).await {
+            assert!(matches!(e, ProxyError::UpstreamTimeout(_)), "{e:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_connection_is_a_bad_gateway() {
+        for e in errors(&adapter("http://127.0.0.1:1", static_keys()).await).await {
+            assert!(
+                matches!(e, ProxyError::ProviderError { status: 502, .. }),
+                "{e:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_answer_is_a_bad_gateway() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_string("{not json"))
+            .mount(&server)
+            .await;
+        let adapter = adapter(&server.uri(), static_keys()).await;
+        let e = adapter.chat(&hello(), "m").await.unwrap_err();
+        assert!(
+            matches!(e, ProxyError::ProviderError { status: 502, .. }),
+            "{e:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn credentials_that_cannot_be_loaded_are_unavailable() {
+        let mut sdk_config = resolve_sdk_config(None).await.into_builder();
+        sdk_config
+            .set_region(Region::new("us-east-1"))
+            .set_endpoint_url(Some("http://127.0.0.1:1".to_string()))
+            .set_credentials_provider(Some(
+                aws_credential_types::provider::SharedCredentialsProvider::new(
+                    aws_credential_types::credential_fn::provide_credentials_fn(|| async {
+                        Err(CredentialsError::not_loaded("expired session"))
+                    }),
+                ),
+            ));
+        let adapter = BedrockAdapter {
+            name: "bedrock".to_string(),
+            client: runtime_client(&sdk_config.build()),
+        };
+        for e in errors(&adapter).await {
+            assert!(
+                matches!(&e, ProxyError::CredentialUnavailable { message, .. }
+                    if message.contains("expired session")),
+                "{e:?}"
+            );
+        }
     }
 }

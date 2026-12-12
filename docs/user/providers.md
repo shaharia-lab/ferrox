@@ -226,6 +226,9 @@ models:
 - Image inputs must be inline base64 `data:` URLs — Converse takes image
   **bytes**, so remote `http(s)` image URLs are skipped (logged as a warning).
 - No `api_key` field is used for Bedrock.
+- Errors keep the status Bedrock answered with, and are retried and fail over
+  [like any other provider's](routing.md#retryable-errors). `defaults.retry` is
+  the only retry policy: the AWS SDK's own retries are turned off.
 
 ### Prompt caching on Bedrock
 
