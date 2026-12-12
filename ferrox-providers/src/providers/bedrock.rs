@@ -24,7 +24,6 @@ use aws_sdk_bedrockruntime::types::{
     Tool, ToolChoice, ToolConfiguration, ToolInputSchema, ToolResultBlock, ToolResultContentBlock,
     ToolSpecification, ToolUseBlock,
 };
-use aws_smithy_types::error::display::DisplayErrorContext;
 use aws_smithy_types::{Blob, Document, Number};
 use serde_json::Value;
 use uuid::Uuid;
@@ -883,59 +882,84 @@ fn build_err(e: aws_smithy_types::error::operation::BuildError) -> ProxyError {
 
 /// An error inside a stream that has already started, past any retry.
 fn stream_err<E: std::error::Error + 'static>(e: E) -> ProxyError {
-    ProxyError::AwsError(DisplayErrorContext(e).to_string())
+    ProxyError::AwsError(error_chain(&e))
+}
+
+/// An error and its causes, outermost first.
+///
+/// `SdkError::to_string()` collapses service errors to a bare `"service error"`,
+/// so the actual Bedrock message (e.g. `ResourceNotFoundException: ...`) is only
+/// in the causes. The SDK's own `DisplayErrorContext` shows them too, but also
+/// appends a debug dump that can hold the request, prompt included.
+fn error_chain(e: &(dyn std::error::Error + 'static)) -> String {
+    causes(e)
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ")
+}
+
+/// An error followed by its causes.
+fn causes<'a>(
+    e: &'a (dyn std::error::Error + 'static),
+) -> impl Iterator<Item = &'a (dyn std::error::Error + 'static)> {
+    std::iter::successors(Some(e), |e| e.source())
+}
+
+/// Whether the SDK could not work out where to send the request. It has two
+/// errors for that: its endpoint rules raise one (a missing region), and
+/// applying the endpoint to the request the other (an invalid URL).
+fn is_endpoint_error(e: &(dyn std::error::Error + 'static)) -> bool {
+    e.is::<aws_smithy_http::endpoint::ResolveEndpointError>()
+        || e.is::<aws_smithy_runtime_api::client::endpoint::error::ResolveEndpointError>()
 }
 
 /// Turn an AWS SDK error into the `ProxyError` another provider would report for
 /// the same failure, so that retries, failover and circuit breaking treat
 /// Bedrock like the rest.
-///
-/// `SdkError::to_string()` collapses service errors to a bare `"service error"`;
-/// `DisplayErrorContext` walks the source chain so the actual Bedrock message
-/// (e.g. `ResourceNotFoundException: ...`) reaches the client and the logs.
 fn sdk_err<E: std::error::Error + 'static>(provider: &str, e: SdkError<E>) -> ProxyError {
-    enum Kind {
-        NotSent,
-        NoCredential,
-        Timeout,
-        Status(u16),
-    }
-
-    let kind = match &e {
-        SdkError::ConstructionFailure(_) => Kind::NotSent,
-        SdkError::TimeoutError(_) => Kind::Timeout,
-        SdkError::DispatchFailure(f) if f.is_timeout() => Kind::Timeout,
-        SdkError::DispatchFailure(f) if f.is_user() => Kind::NotSent,
-        SdkError::DispatchFailure(f)
-            if f.as_connector_error()
-                .and_then(std::error::Error::source)
-                .is_some_and(|source| source.is::<CredentialsError>()) =>
-        {
-            Kind::NoCredential
+    let message = error_chain(&e);
+    let provider_error = |status, message| ProxyError::ProviderError {
+        provider: provider.to_string(),
+        status,
+        message,
+    };
+    match &e {
+        // Nothing was sent, and another attempt would fail the same way.
+        SdkError::ConstructionFailure(_) => ProxyError::AwsError(message),
+        SdkError::TimeoutError(_) => ProxyError::UpstreamTimeout(message),
+        SdkError::DispatchFailure(f) => {
+            let cause = f.as_connector_error().and_then(std::error::Error::source);
+            if f.is_timeout() {
+                ProxyError::UpstreamTimeout(message)
+            } else if let Some(cause) = cause.filter(|c| is_endpoint_error(*c)) {
+                // Only the root cause: the text of an invalid `endpoint_url`'s
+                // error quotes the whole request.
+                let root = causes(cause).last().unwrap_or(cause);
+                ProxyError::AwsError(format!(
+                    "no usable Bedrock endpoint, check aws.region and aws.endpoint_url: {root}"
+                ))
+            } else if f.is_user() {
+                ProxyError::AwsError(message)
+            } else if cause.is_some_and(|c| c.is::<CredentialsError>()) {
+                // A lookup that times out has a private error type, so it ends
+                // up below: retried, and then failed over all the same.
+                ProxyError::CredentialUnavailable {
+                    provider: provider.to_string(),
+                    message,
+                }
+            } else {
+                provider_error(502, message)
+            }
         }
         SdkError::ServiceError(s) => match s.raw().status().as_u16() {
             // Bedrock's ModelTimeoutException.
-            408 => Kind::Timeout,
-            status @ 400.. => Kind::Status(status),
+            408 => ProxyError::UpstreamTimeout(message),
+            status @ 400.. => provider_error(status, message),
             // Claims success, but holds no readable answer.
-            _ => Kind::Status(502),
+            _ => provider_error(502, message),
         },
-        // No connection, or an answer that was cut short.
-        _ => Kind::Status(502),
-    };
-    let message = DisplayErrorContext(e).to_string();
-    match kind {
-        Kind::NotSent => ProxyError::AwsError(message),
-        Kind::NoCredential => ProxyError::CredentialUnavailable {
-            provider: provider.to_string(),
-            message,
-        },
-        Kind::Timeout => ProxyError::UpstreamTimeout(message),
-        Kind::Status(status) => ProxyError::ProviderError {
-            provider: provider.to_string(),
-            status,
-            message,
-        },
+        // An answer that was cut short.
+        _ => provider_error(502, message),
     }
 }
 
@@ -960,6 +984,9 @@ mod tests {
     use super::*;
     use crate::types::{ContentPart, ImageUrl, Tool, ToolFunction};
     // `Tool` above is the OpenAI-shaped request type; this is Converse's.
+    use aws_config::timeout::TimeoutConfig;
+    use aws_credential_types::credential_fn::provide_credentials_fn;
+    use aws_credential_types::provider::SharedCredentialsProvider;
     use aws_sdk_bedrockruntime::types::Tool as SdkTool;
 
     /// Entries → `Message`s, mirroring what `build_converse_request` does, so
@@ -1666,7 +1693,7 @@ mod tests {
 
     fn hello() -> ChatCompletionRequest {
         serde_json::from_value(serde_json::json!({
-            "model": "m", "messages": [{"role": "user", "content": "hi"}]
+            "model": "m", "messages": [{"role": "user", "content": "secret prompt"}]
         }))
         .unwrap()
     }
@@ -1759,29 +1786,97 @@ mod tests {
         );
     }
 
+    /// An adapter on an SDK config built here, with nothing from the machine's
+    /// own AWS setup.
+    fn adapter_from(sdk_config: &aws_config::SdkConfig) -> BedrockAdapter {
+        BedrockAdapter {
+            name: "bedrock".to_string(),
+            client: runtime_client(sdk_config),
+        }
+    }
+
+    fn test_credentials() -> SharedCredentialsProvider {
+        let keys = aws_credential_types::Credentials::new("a", "s", None, None, "test");
+        SharedCredentialsProvider::new(keys)
+    }
+
     #[tokio::test]
     async fn credentials_that_cannot_be_loaded_are_unavailable() {
-        let mut sdk_config = resolve_sdk_config(None).await.into_builder();
-        sdk_config
-            .set_region(Region::new("us-east-1"))
-            .set_endpoint_url(Some("http://127.0.0.1:1".to_string()))
-            .set_credentials_provider(Some(
-                aws_credential_types::provider::SharedCredentialsProvider::new(
-                    aws_credential_types::credential_fn::provide_credentials_fn(|| async {
-                        Err(CredentialsError::not_loaded("expired session"))
-                    }),
-                ),
-            ));
-        let adapter = BedrockAdapter {
-            name: "bedrock".to_string(),
-            client: runtime_client(&sdk_config.build()),
-        };
+        let expired = provide_credentials_fn(|| async {
+            Err(CredentialsError::not_loaded("expired session"))
+        });
+        let adapter = adapter_from(
+            &resolve_sdk_config(None)
+                .await
+                .into_builder()
+                .region(Region::new("us-east-1"))
+                .endpoint_url("http://127.0.0.1:1")
+                .credentials_provider(SharedCredentialsProvider::new(expired))
+                .build(),
+        );
         for e in errors(&adapter).await {
             assert!(
                 matches!(&e, ProxyError::CredentialUnavailable { message, .. }
                     if message.contains("expired session")),
                 "{e:?}"
             );
+        }
+    }
+
+    /// Local mistakes: nothing is sent, so nothing is worth retrying, and the
+    /// message must not carry the prompt into the logs.
+    #[tokio::test]
+    async fn a_request_that_cannot_be_sent_is_not_retryable() {
+        let mut no_region = resolve_sdk_config(None).await.into_builder();
+        no_region.set_region(None);
+        let no_region = adapter_from(&no_region.credentials_provider(test_credentials()).build());
+        let bad_endpoint = adapter("not a uri", static_keys()).await;
+        let valid = adapter("http://127.0.0.1:1", static_keys()).await;
+
+        let mut failures = Vec::new();
+        failures.extend(errors(&no_region).await);
+        assert!(failures[0].to_string().contains("Missing Region"));
+        failures.extend(errors(&bad_endpoint).await);
+        failures.push(valid.chat(&hello(), "").await.unwrap_err());
+
+        for e in failures {
+            match e {
+                ProxyError::AwsError(message) => {
+                    assert!(!message.contains("secret prompt"), "{message}");
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_endpoint_that_does_not_answer_in_time_is_an_upstream_timeout() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(5)),
+            )
+            .mount(&server)
+            .await;
+        // Once as the SDK's own timeout, once as the HTTP client's.
+        let timeout = std::time::Duration::from_millis(100);
+        for timeouts in [
+            TimeoutConfig::builder().operation_timeout(timeout),
+            TimeoutConfig::builder().read_timeout(timeout),
+        ] {
+            let adapter = adapter_from(
+                &resolve_sdk_config(None)
+                    .await
+                    .into_builder()
+                    .region(Region::new("us-east-1"))
+                    .endpoint_url(server.uri())
+                    .credentials_provider(test_credentials())
+                    .timeout_config(timeouts.build())
+                    .build(),
+            );
+            for e in errors(&adapter).await {
+                assert!(matches!(e, ProxyError::UpstreamTimeout(_)), "{e:?}");
+            }
         }
     }
 }

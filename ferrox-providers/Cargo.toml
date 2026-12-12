@@ -19,6 +19,8 @@ bedrock = [
     "dep:aws-config",
     "dep:aws-sdk-bedrockruntime",
     "dep:aws-credential-types",
+    "dep:aws-smithy-http",
+    "dep:aws-smithy-runtime-api",
     "dep:aws-smithy-types",
 ]
 
@@ -66,6 +68,8 @@ utoipa = { version = "4", features = ["axum_extras"], optional = true }
 aws-config = { version = "1", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio", "credentials-process", "sso"], optional = true }
 aws-sdk-bedrockruntime = { version = "1", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"], optional = true }
 aws-credential-types = { version = "1", features = ["hardcoded-credentials"], optional = true }
+aws-smithy-http = { version = "0.64", optional = true }
+aws-smithy-runtime-api = { version = "1", optional = true }
 aws-smithy-types = { version = "1", optional = true }
 
 [dev-dependencies]
