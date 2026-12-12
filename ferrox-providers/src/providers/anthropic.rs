@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::config::{DefaultsConfig, ProviderConfig};
 use crate::error::ProxyError;
 use crate::providers::anthropic_events::AnthropicEventProcessor;
-use crate::providers::{parse_sse_stream, ProviderAdapter, ProviderStream};
+use crate::providers::{ProviderAdapter, ProviderStream, parse_sse_stream};
 use crate::responses_emitter::RESPONSES_THINKING_SIGNATURE;
 use crate::responses_types::RESPONSES_ANTHROPIC_THINKING_BLOCKS;
 use crate::types::{
@@ -259,14 +259,14 @@ enum AnthropicImageSource {
 /// Build an Anthropic image source from an OpenAI `image_url` URL, splitting
 /// `data:<media>;base64,<data>` into a base64 source and passing URLs through.
 fn image_url_to_source(url: &str) -> AnthropicImageSource {
-    if let Some(rest) = url.strip_prefix("data:") {
-        if let Some((header, data)) = rest.split_once(',') {
-            let media_type = header.split(';').next().unwrap_or("image/jpeg").to_string();
-            return AnthropicImageSource::Base64 {
-                media_type,
-                data: data.to_string(),
-            };
-        }
+    if let Some(rest) = url.strip_prefix("data:")
+        && let Some((header, data)) = rest.split_once(',')
+    {
+        let media_type = header.split(';').next().unwrap_or("image/jpeg").to_string();
+        return AnthropicImageSource::Base64 {
+            media_type,
+            data: data.to_string(),
+        };
     }
     AnthropicImageSource::Url {
         url: url.to_string(),
@@ -378,15 +378,16 @@ fn thinking_style(model_id: &str) -> Option<ThinkingStyle> {
         if tok == "fable" || tok == "mythos" {
             modern_family = true;
         }
-        if version.is_none() && (1..=2).contains(&tok.len()) {
-            if let Ok(major) = tok.parse::<u32>() {
-                let minor = tokens
-                    .peek()
-                    .filter(|t| (1..=2).contains(&t.len()))
-                    .and_then(|t| t.parse::<u32>().ok())
-                    .unwrap_or(0);
-                version = Some((major, minor));
-            }
+        if version.is_none()
+            && (1..=2).contains(&tok.len())
+            && let Ok(major) = tok.parse::<u32>()
+        {
+            let minor = tokens
+                .peek()
+                .filter(|t| (1..=2).contains(&t.len()))
+                .and_then(|t| t.parse::<u32>().ok())
+                .unwrap_or(0);
+            version = Some((major, minor));
         }
     }
     let adaptive = |since_4_7| ThinkingStyle::Adaptive { since_4_7 };
@@ -632,11 +633,11 @@ fn build_request_body(
     if extras.derived_thinking {
         // Anthropic rejects a forced tool choice while thinking; downgrade it
         // to `auto`, keeping any other setting (`disable_parallel_tool_use`).
-        if let Some(Value::Object(tc)) = tool_choice.as_mut() {
-            if matches!(tc.get("type").and_then(Value::as_str), Some("any" | "tool")) {
-                tc.insert("type".to_string(), Value::from("auto"));
-                tc.remove("name");
-            }
+        if let Some(Value::Object(tc)) = tool_choice.as_mut()
+            && matches!(tc.get("type").and_then(Value::as_str), Some("any" | "tool"))
+        {
+            tc.insert("type".to_string(), Value::from("auto"));
+            tc.remove("name");
         }
     }
 
@@ -943,8 +944,8 @@ fn thinking_signature_extra(
 
 fn transform_stream(
     sse_stream: impl futures::Stream<Item = Result<(Option<String>, String), ProxyError>>
-        + Send
-        + 'static,
+    + Send
+    + 'static,
     provider_name: String,
     model_id: String,
 ) -> impl futures::Stream<Item = Result<ChatCompletionChunk, ProxyError>> + Send + 'static {
@@ -1749,7 +1750,7 @@ mod tests {
     fn captured_signature_round_trips_through_responses() {
         use crate::responses_emitter::to_responses_response;
         use crate::responses_types::{
-            decode_anthropic_thinking_signature, OutputItem, ResponsesRequest,
+            OutputItem, ResponsesRequest, decode_anthropic_thinking_signature,
         };
         let json = r#"{"id":"m","model":"c","content":[{"type":"thinking","thinking":"plan","signature":"sig-rt"},{"type":"tool_use","id":"c1","name":"f","input":{}}],"stop_reason":"tool_use","usage":null}"#;
         let resp: AnthropicResponse = serde_json::from_str(json).unwrap();
@@ -1787,7 +1788,7 @@ mod tests {
     #[test]
     fn streamed_signature_reaches_the_responses_reasoning_item() {
         use crate::responses_emitter::ResponsesEmitter;
-        use crate::responses_types::{decode_anthropic_thinking_signature, ResponsesRequest};
+        use crate::responses_types::{ResponsesRequest, decode_anthropic_thinking_signature};
         let events = [
             (
                 "message_start",

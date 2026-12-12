@@ -619,12 +619,12 @@ pub fn to_anthropic_response(resp: ChatCompletionResponse) -> AnthropicMessagesR
 
     if let Some(ref c) = choice {
         // Thinking block first (reasoning models return reasoning_content).
-        if let Some(thinking) = c.message.reasoning_content.as_ref() {
-            if !thinking.is_empty() {
-                content.push(AnthropicResponseContent::Thinking {
-                    thinking: thinking.clone(),
-                });
-            }
+        if let Some(thinking) = c.message.reasoning_content.as_ref()
+            && !thinking.is_empty()
+        {
+            content.push(AnthropicResponseContent::Thinking {
+                thinking: thinking.clone(),
+            });
         }
 
         // Text content
@@ -1621,9 +1621,11 @@ mod tests {
             "messages":[{"role":"user","content":"hi"}]}"#;
         let req: AnthropicMessagesRequest = serde_json::from_str(json).unwrap();
         let internal = to_chat_completion_request(req);
-        assert!(!internal
-            .extra
-            .contains_key(crate::types::ANTHROPIC_SYSTEM_CACHE_CONTROL));
+        assert!(
+            !internal
+                .extra
+                .contains_key(crate::types::ANTHROPIC_SYSTEM_CACHE_CONTROL)
+        );
     }
 
     #[test]

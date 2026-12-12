@@ -228,10 +228,12 @@ mod tests {
         let reg = mock_registry(); // registry only has "mock"
         let result = ModelRouter::from_config(&config, &reg);
         assert!(result.is_err());
-        assert!(result
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("missing_provider"));
+        assert!(
+            result
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("missing_provider")
+        );
     }
 }

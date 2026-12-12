@@ -170,13 +170,17 @@ mod tests {
     async fn fail_open_isolates_different_keys() {
         let backend = backend_with_bad_url(true);
         // Both keys should be independently allowed (fail_open)
-        assert!(backend
-            .check_and_record("key-a", &limit(60, 1))
-            .await
-            .is_ok());
-        assert!(backend
-            .check_and_record("key-b", &limit(60, 1))
-            .await
-            .is_ok());
+        assert!(
+            backend
+                .check_and_record("key-a", &limit(60, 1))
+                .await
+                .is_ok()
+        );
+        assert!(
+            backend
+                .check_and_record("key-b", &limit(60, 1))
+                .await
+                .is_ok()
+        );
     }
 }

@@ -1,11 +1,11 @@
 use std::sync::OnceLock;
 
+use opentelemetry::KeyValue;
 use opentelemetry::global;
 use opentelemetry::trace::TracerProvider as _;
-use opentelemetry::KeyValue;
 use opentelemetry_otlp::WithExportConfig;
-use opentelemetry_sdk::trace::{RandomIdGenerator, Sampler, SdkTracerProvider};
 use opentelemetry_sdk::Resource;
+use opentelemetry_sdk::trace::{RandomIdGenerator, Sampler, SdkTracerProvider};
 
 use crate::config::TracingConfig;
 
@@ -71,9 +71,9 @@ pub fn init_tracer(
 /// Flush pending spans and shut down the global tracer provider.
 /// Call this before process exit.
 pub fn shutdown() {
-    if let Some(provider) = TRACER_PROVIDER.get() {
-        if let Err(err) = provider.shutdown() {
-            tracing::warn!(error = %err, "failed to shut down OpenTelemetry tracer provider");
-        }
+    if let Some(provider) = TRACER_PROVIDER.get()
+        && let Err(err) = provider.shutdown()
+    {
+        tracing::warn!(error = %err, "failed to shut down OpenTelemetry tracer provider");
     }
 }

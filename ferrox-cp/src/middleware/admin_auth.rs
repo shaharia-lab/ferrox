@@ -1,10 +1,10 @@
 use axum::{
+    Json,
     body::Body,
     extract::{Request, State},
     http::StatusCode,
     middleware::Next,
     response::{IntoResponse, Response},
-    Json,
 };
 use subtle::ConstantTimeEq;
 

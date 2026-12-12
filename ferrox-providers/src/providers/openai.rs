@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 
 use crate::config::{DefaultsConfig, ProviderConfig, ResponsesMode};
 use crate::error::ProxyError;
-use crate::providers::{parse_sse_stream, ProviderAdapter, ProviderStream};
+use crate::providers::{ProviderAdapter, ProviderStream, parse_sse_stream};
 use crate::responses_types::{NativeResponse, NativeResponsesEvent, NativeResponsesStream};
 use crate::types::{
     ChatCompletionChunk, ChatCompletionRequest, ChatCompletionResponse, ChatMessage,
@@ -224,10 +224,11 @@ impl ProviderAdapter for OpenAIAdapter {
             // A Responses upstream names every event (its own `error` event
             // included, and passed through verbatim), so only an unnamed frame
             // can be a chat-style in-band error from an OpenAI-compatible shim.
-            if event.is_none() && data.contains("\"error\"") {
-                if let Some(e) = in_band_stream_error(&provider_name, &data) {
-                    return Err(e);
-                }
+            if event.is_none()
+                && data.contains("\"error\"")
+                && let Some(e) = in_band_stream_error(&provider_name, &data)
+            {
+                return Err(e);
             }
             Ok(NativeResponsesEvent::new(event, data))
         });
@@ -844,9 +845,10 @@ mod tests {
             &defaults(),
         )
         .unwrap_err();
-        assert!(err
-            .to_string()
-            .contains("must not end with '/chat/completions'"));
+        assert!(
+            err.to_string()
+                .contains("must not end with '/chat/completions'")
+        );
     }
 
     #[test]
@@ -857,9 +859,10 @@ mod tests {
             &defaults(),
         )
         .unwrap_err();
-        assert!(err
-            .to_string()
-            .contains("must not end with '/chat/completions'"));
+        assert!(
+            err.to_string()
+                .contains("must not end with '/chat/completions'")
+        );
     }
 
     #[test]

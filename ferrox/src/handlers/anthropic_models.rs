@@ -1,4 +1,4 @@
-use axum::{extract::State, Json};
+use axum::{Json, extract::State};
 
 use crate::anthropic_types::{AnthropicModelObject, AnthropicModelsResponse};
 use crate::state::AppState;
@@ -51,7 +51,7 @@ mod tests {
     use crate::router::ModelRouter;
     use axum::extract::State;
     use std::collections::HashMap;
-    use std::sync::{atomic::AtomicBool, Arc};
+    use std::sync::{Arc, atomic::AtomicBool};
 
     fn build_state(aliases: &[&str]) -> AppState {
         let models = aliases

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tracing_test::traced_test;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -11,7 +11,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::input::{Role, Turn};
 use super::jev::JevClassifier;
 use super::resolver::Reason;
-use super::test_support::{gateway_config, Upstream};
+use super::test_support::{Upstream, gateway_config};
 use super::{Classification, Classifier, ClassifierError, ClassifierInput, RouteResolver, Tier};
 use crate::config::ClassifierConfig;
 use crate::router::ModelRouter;

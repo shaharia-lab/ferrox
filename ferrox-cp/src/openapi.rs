@@ -237,9 +237,11 @@ mod tests {
         let client = &schemas["ClientResponse"]["properties"];
         assert!(client.get("api_key").is_none());
         assert!(client.get("api_key_hash").is_none());
-        assert!(schemas["CreateClientResponse"]["properties"]
-            .get("api_key")
-            .is_some());
+        assert!(
+            schemas["CreateClientResponse"]["properties"]
+                .get("api_key")
+                .is_some()
+        );
         // Serde renames are honored (`key_use` serializes as `use`).
         assert!(schemas["Jwk"]["properties"].get("use").is_some());
         // Both auth schemes present.

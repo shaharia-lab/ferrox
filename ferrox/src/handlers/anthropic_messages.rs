@@ -1,25 +1,25 @@
 use std::time::Instant;
 
 use axum::{
+    Json,
     body::Bytes,
     extract::{Extension, State},
     http::StatusCode,
-    response::{sse::KeepAlive, IntoResponse, Response, Sse},
-    Json,
+    response::{IntoResponse, Response, Sse, sse::KeepAlive},
 };
 use futures::StreamExt as _;
 use uuid::Uuid;
 
 use crate::anthropic_types::{
-    openai_stream_to_anthropic_sse, to_anthropic_response, to_chat_completion_request,
-    AnthropicMessagesRequest,
+    AnthropicMessagesRequest, openai_stream_to_anthropic_sse, to_anthropic_response,
+    to_chat_completion_request,
 };
 use crate::budget_enforcer::BudgetReservation;
-use crate::classifier::{skip_requested, ClassifierInput};
+use crate::classifier::{ClassifierInput, skip_requested};
 use crate::error::ProxyError;
 use crate::handlers::chat::{dispatch_non_stream, dispatch_stream, is_model_allowed};
 use crate::handlers::finalize::{
-    record_error_count, record_error_metrics, RequestFinalizer, Surface,
+    RequestFinalizer, Surface, record_error_count, record_error_metrics,
 };
 use crate::state::AppState;
 use crate::types::RequestContext;

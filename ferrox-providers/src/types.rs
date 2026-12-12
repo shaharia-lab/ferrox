@@ -668,9 +668,11 @@ mod tests {
     fn cache_usage_extra_write_only_still_emits_details() {
         let extra = cache_usage_extra(Some(100), None);
         assert_eq!(extra["prompt_tokens_details"]["cache_write_tokens"], 100);
-        assert!(extra["prompt_tokens_details"]
-            .get("cached_tokens")
-            .is_none());
+        assert!(
+            extra["prompt_tokens_details"]
+                .get("cached_tokens")
+                .is_none()
+        );
         assert!(!extra.contains_key("cache_read_input_tokens"));
     }
 
@@ -678,9 +680,11 @@ mod tests {
     fn cache_usage_extra_read_only_omits_write_key() {
         let extra = cache_usage_extra(None, Some(3968));
         assert_eq!(extra["prompt_tokens_details"]["cached_tokens"], 3968);
-        assert!(extra["prompt_tokens_details"]
-            .get("cache_write_tokens")
-            .is_none());
+        assert!(
+            extra["prompt_tokens_details"]
+                .get("cache_write_tokens")
+                .is_none()
+        );
         assert!(!extra.contains_key("cache_creation_input_tokens"));
     }
 

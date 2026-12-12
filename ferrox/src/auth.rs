@@ -4,7 +4,7 @@ use axum::{
     middleware::Next,
     response::Response,
 };
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
@@ -88,7 +88,7 @@ pub async fn auth_middleware(
     // nothing.
     let consumes_tokens = !matches!(*req.method(), Method::GET | Method::HEAD);
     let mut reservation = None;
-    if let (true, Some(ref client_id), Some(budget), Some(ref period)) = (
+    if let (true, Some(client_id), Some(budget), Some(period)) = (
         consumes_tokens,
         &outcome.client_id,
         outcome.token_budget,
@@ -148,22 +148,21 @@ async fn validate_static_key(token: &str, state: &AppState) -> Result<AuthOutcom
         .find(|k| bool::from(k.key.as_bytes().ct_eq(token.as_bytes())))
         .ok_or_else(|| ProxyError::Unauthorized("Invalid API key".to_string()))?;
 
-    if let Some(rl) = &key_config.rate_limit {
-        if state
+    if let Some(rl) = &key_config.rate_limit
+        && state
             .rate_limit_backend
             .check_and_record(&key_config.name, rl)
             .await
             .is_err()
-        {
-            RATE_LIMITED_TOTAL
-                .with_label_values(&[&key_config.name])
-                .inc();
-            tracing::warn!(key_name = %key_config.name, "Rate limit exceeded");
-            return Err(ProxyError::RateLimited(format!(
-                "Rate limit exceeded for key '{}'",
-                key_config.name
-            )));
-        }
+    {
+        RATE_LIMITED_TOTAL
+            .with_label_values(&[&key_config.name])
+            .inc();
+        tracing::warn!(key_name = %key_config.name, "Rate limit exceeded");
+        return Err(ProxyError::RateLimited(format!(
+            "Rate limit exceeded for key '{}'",
+            key_config.name
+        )));
     }
 
     Ok(AuthOutcome {
@@ -421,7 +420,7 @@ mod tests {
     #[test]
     fn peek_iss_extracts_issuer() {
         // Build a minimal JWT payload: {"iss":"https://example.com","sub":"test"}
-        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
         let payload = r#"{"iss":"https://example.com","sub":"test","exp":9999999999}"#;
         let encoded = URL_SAFE_NO_PAD.encode(payload.as_bytes());
         let fake_jwt = format!("header.{}.sig", encoded);
@@ -471,7 +470,7 @@ mod tests {
     mod static_key_tests {
         use super::*;
         use std::collections::HashMap;
-        use std::sync::{atomic::AtomicBool, Arc};
+        use std::sync::{Arc, atomic::AtomicBool};
 
         use crate::config::{
             Config, DefaultsConfig, RateLimitConfig, RateLimitingConfig, ServerConfig,
@@ -614,7 +613,7 @@ mod tests {
     mod jwt_tests {
         use super::*;
         use std::collections::HashMap;
-        use std::sync::{atomic::AtomicBool, Arc};
+        use std::sync::{Arc, atomic::AtomicBool};
 
         use crate::config::{
             Config, DefaultsConfig, RateLimitingConfig, ServerConfig, TelemetryConfig,

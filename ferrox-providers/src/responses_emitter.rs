@@ -41,13 +41,13 @@ use serde_json::Value;
 use crate::error::ProxyError;
 use crate::providers::ProviderStream;
 use crate::responses_types::{
-    encode_anthropic_thinking_signature, IncompleteDetails, InputTokensDetails,
-    NativeResponsesEvent, OutputContent, OutputItem, OutputTokensDetails, ReasoningText, Response,
-    ResponseError, ResponseStreamEvent, ResponseUsage, ResponsesRequest, ResponsesTool,
+    IncompleteDetails, InputTokensDetails, NativeResponsesEvent, OutputContent, OutputItem,
+    OutputTokensDetails, ReasoningText, Response, ResponseError, ResponseStreamEvent,
+    ResponseUsage, ResponsesRequest, ResponsesTool, encode_anthropic_thinking_signature,
 };
 use crate::sse::SseFrame;
 use crate::types::{
-    cache_tokens, ChatCompletionChunk, ChatCompletionResponse, MessageContent, ToolCall, Usage,
+    ChatCompletionChunk, ChatCompletionResponse, MessageContent, ToolCall, Usage, cache_tokens,
 };
 
 /// Key on [`crate::types::ChatMessage::extra`] (non-streaming) and
@@ -576,7 +576,7 @@ impl ResponsesEmitter {
 
     /// The upstream failed. Before any event was sent this is a bare `error`
     /// event; afterwards it is `response.failed` carrying `response.error`.
-    pub fn on_error(&mut self, e: &ProxyError) -> impl Iterator<Item = SseFrame> + '_ {
+    pub fn on_error(&mut self, e: &ProxyError) -> impl Iterator<Item = SseFrame> + '_ + use<'_> {
         self.push_error(e);
         self.frames.drain(..)
     }
@@ -1891,10 +1891,12 @@ mod tests {
         assert_eq!(data["type"], "error");
         assert_eq!(data["sequence_number"], 2);
         assert_eq!(data["code"], "stream_error");
-        assert!(data["message"]
-            .as_str()
-            .unwrap()
-            .contains("connection reset"));
+        assert!(
+            data["message"]
+                .as_str()
+                .unwrap()
+                .contains("connection reset")
+        );
     }
 
     fn chunk_with(delta: serde_json::Value, extra: serde_json::Value) -> ChatCompletionChunk {
@@ -1926,9 +1928,11 @@ mod tests {
         );
         let out = strip_thinking_signature_chunk(chunk).expect("kept");
         let json = serde_json::to_value(&out).unwrap();
-        assert!(json["choices"][0]
-            .get(RESPONSES_THINKING_SIGNATURE)
-            .is_none());
+        assert!(
+            json["choices"][0]
+                .get(RESPONSES_THINKING_SIGNATURE)
+                .is_none()
+        );
         assert_eq!(json["choices"][0]["delta"]["reasoning_content"], "t");
 
         // A chunk that never had a signature is untouched, even when empty.
@@ -1944,15 +1948,19 @@ mod tests {
                 "role": "assistant", "content": "hi", "reasoning_content": "t",
                 RESPONSES_THINKING_SIGNATURE: "sig"}}]}))
         .unwrap();
-        assert!(resp.choices[0]
-            .message
-            .extra
-            .contains_key(RESPONSES_THINKING_SIGNATURE));
+        assert!(
+            resp.choices[0]
+                .message
+                .extra
+                .contains_key(RESPONSES_THINKING_SIGNATURE)
+        );
         strip_thinking_signature(&mut resp);
         let json = serde_json::to_value(&resp).unwrap();
-        assert!(json["choices"][0]["message"]
-            .get(RESPONSES_THINKING_SIGNATURE)
-            .is_none());
+        assert!(
+            json["choices"][0]["message"]
+                .get(RESPONSES_THINKING_SIGNATURE)
+                .is_none()
+        );
         assert_eq!(json["choices"][0]["message"]["content"], "hi");
     }
 }

@@ -1,8 +1,8 @@
 #[cfg(feature = "axum")]
 use axum::{
+    Json,
     http::StatusCode,
     response::{IntoResponse, Response},
-    Json,
 };
 use serde_json::json;
 use thiserror::Error;
@@ -96,12 +96,11 @@ fn http_status_or_bad_gateway(status: u16) -> u16 {
 /// and the `axum` feature's `IntoResponse` is just one such consumer.
 pub fn openai_error_body(e: &ProxyError) -> (u16, serde_json::Value) {
     // Already OpenAI-shaped: the upstream's own error object, as received.
-    if let ProxyError::ProviderStreamError { status, body, .. } = e {
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(body) {
-            if value.get("error").is_some_and(|v| !v.is_null()) {
-                return (http_status_or_bad_gateway(*status), value);
-            }
-        }
+    if let ProxyError::ProviderStreamError { status, body, .. } = e
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(body)
+        && value.get("error").is_some_and(|v| !v.is_null())
+    {
+        return (http_status_or_bad_gateway(*status), value);
     }
     let (status, error_type, message) = match e {
         ProxyError::Unauthorized(msg) => (401, "unauthorized", msg.clone()),

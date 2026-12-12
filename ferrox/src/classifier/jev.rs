@@ -13,8 +13,8 @@ use std::collections::HashMap;
 
 use anyhow::Context as _;
 use async_trait::async_trait;
-use reqwest::header::{HeaderValue, AUTHORIZATION};
 use reqwest::StatusCode;
+use reqwest::header::{AUTHORIZATION, HeaderValue};
 use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 
