@@ -178,6 +178,8 @@ pub(crate) mod test_support {
         BadRequest,
         /// An upstream 503: an error that fails over.
         Unavailable,
+        /// The gateway has no usable credential for the provider.
+        NoCredential,
         /// Never answers.
         Hang,
     }
@@ -192,6 +194,12 @@ pub(crate) mod test_support {
             let status = match self.reply {
                 Reply::BadRequest => 400,
                 Reply::Unavailable => 503,
+                Reply::NoCredential => {
+                    return Err(ProxyError::CredentialUnavailable {
+                        provider: self.name.clone(),
+                        message: "stub".to_string(),
+                    });
+                }
                 Reply::Hang => std::future::pending().await,
             };
             Err(ProxyError::ProviderError {

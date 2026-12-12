@@ -75,6 +75,11 @@ pub enum ProxyError {
 
     #[error("AWS error: {0}")]
     AwsError(String),
+
+    /// The gateway has no usable credential for a provider whose short-lived
+    /// token it obtains itself. Not the client's fault, so never a 401.
+    #[error("No usable credential for provider {provider}: {message}")]
+    CredentialUnavailable { provider: String, message: String },
 }
 
 /// `StatusCode::from_u16` accepts 100..=999; anything else is not a valid HTTP
@@ -135,6 +140,7 @@ pub fn openai_error_body(e: &ProxyError) -> (u16, serde_json::Value) {
             }
         }
         ProxyError::AwsError(msg) => (502, "aws_error", msg.clone()),
+        ProxyError::CredentialUnavailable { .. } => (503, "credential_unavailable", e.to_string()),
     };
 
     let mut body = json!({
@@ -194,6 +200,7 @@ pub fn anthropic_error_body(e: &ProxyError) -> (u16, serde_json::Value) {
         ),
         ProxyError::UpstreamTimeout(msg) => (504, "api_error", msg.clone()),
         ProxyError::StreamError(msg) => (500, "api_error", msg.clone()),
+        ProxyError::CredentialUnavailable { .. } => (503, "api_error", e.to_string()),
         other => (500, "api_error", other.to_string()),
     };
 
@@ -255,6 +262,13 @@ mod body_tests {
         }
     }
 
+    fn credential_unavailable() -> ProxyError {
+        ProxyError::CredentialUnavailable {
+            provider: "anthropic".to_string(),
+            message: "denied".to_string(),
+        }
+    }
+
     fn serde_error() -> ProxyError {
         ProxyError::SerializationError(serde_json::from_str::<i32>("nope").unwrap_err())
     }
@@ -297,7 +311,7 @@ mod body_tests {
 
     /// Every `ProxyError` variant, so the tables below cannot silently fall
     /// behind the enum: add a variant and the length assertions fail.
-    const VARIANT_COUNT: usize = 15;
+    const VARIANT_COUNT: usize = 16;
 
     // ── OpenAI shape ─────────────────────────────────────────────────────────
 
@@ -330,6 +344,7 @@ mod body_tests {
             (ProxyError::ConfigError("c".into()), 500, "config_error"),
             (serde_error(), 400, "serialization_error"),
             (ProxyError::AwsError("a".into()), 502, "aws_error"),
+            (credential_unavailable(), 503, "credential_unavailable"),
         ];
 
         assert_eq!(
@@ -430,6 +445,7 @@ mod body_tests {
             (provider_stream_error(), 502, "api_error"),
             (ProxyError::UpstreamTimeout("t".into()), 504, "api_error"),
             (ProxyError::StreamError("s".into()), 500, "api_error"),
+            (credential_unavailable(), 503, "api_error"),
             // The catch-all arm: everything else is a 500 api_error.
             (ProxyError::ConfigError("c".into()), 500, "api_error"),
             (serde_error(), 500, "api_error"),

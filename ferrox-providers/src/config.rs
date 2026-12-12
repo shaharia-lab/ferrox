@@ -152,6 +152,9 @@ pub struct ProviderConfig {
     /// AWS-specific configuration (region + credentials). Used by the `bedrock`
     /// provider; ignored by every other provider type.
     pub aws: Option<AwsConfig>,
+    /// Workload Identity Federation, used instead of `api_key`. Only for the
+    /// `anthropic` provider.
+    pub federation: Option<FederationConfig>,
     pub timeouts: Option<TimeoutsConfig>,
     pub circuit_breaker: Option<CircuitBreakerConfig>,
     /// How `/v1/responses` requests reach this provider. Only `type: openai`
@@ -173,6 +176,24 @@ pub enum ResponsesMode {
     /// answer through. For upstreams that implement the Responses API
     /// themselves (OpenAI, Kimi, xAI, OpenRouter, Azure).
     Native,
+}
+
+/// Anthropic Workload Identity Federation: exchange an OIDC identity token,
+/// issued to the workload by its platform, for a short-lived Claude API token.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FederationConfig {
+    /// File holding the identity token. Reread for every exchange, because the
+    /// platform rotates it and each token can normally be exchanged only once.
+    pub identity_token_file: String,
+    /// The federation rule to evaluate (`fdrl_…`).
+    pub federation_rule_id: String,
+    /// The Anthropic organization's UUID.
+    pub organization_id: String,
+    /// The rule's target service account (`svac_…`).
+    pub service_account_id: Option<String>,
+    /// The workspace to scope the token to (`wrkspc_…`). Required when the rule
+    /// covers more than one.
+    pub workspace_id: Option<String>,
 }
 
 /// AWS configuration for a `bedrock` provider: the region and how to obtain

@@ -16,7 +16,57 @@ providers:
 
 Ferrox automatically handles the Anthropic Messages API format differences: it extracts the system prompt, converts content parts, and maps stop reasons.
 
-**Required env var:** `ANTHROPIC_API_KEY`
+**Required env var:** `ANTHROPIC_API_KEY` (not needed with federation, below)
+
+### Workload Identity Federation
+
+Instead of a long-lived API key, Ferrox can use [Workload Identity Federation](https://platform.claude.com/docs/en/manage-claude/workload-identity-federation): it exchanges an OIDC identity token, which your platform issues to the workload, for a short-lived Claude API token, and renews it before it expires.
+
+```yaml
+providers:
+  - name: anthropic-federated
+    type: anthropic
+    federation:
+      identity_token_file: /var/run/secrets/anthropic.com/token
+      federation_rule_id: "${ANTHROPIC_FEDERATION_RULE_ID}"     # fdrl_...
+      organization_id: "${ANTHROPIC_ORGANIZATION_ID}"
+      # service_account_id: "${ANTHROPIC_SERVICE_ACCOUNT_ID}"   # svac_..., optional
+      # workspace_id: "${ANTHROPIC_WORKSPACE_ID}"               # wrkspc_..., required if the rule covers several workspaces
+```
+
+A provider has either `api_key` or `federation`, not both. The token is requested from `{base_url}/v1/oauth/token`.
+
+**Setup on Kubernetes**
+
+1. In the Claude Console, register your cluster as a federation issuer and create a rule matching the pod's service account. See [Anthropic's Kubernetes guide](https://platform.claude.com/docs/en/manage-claude/wif-providers/kubernetes).
+2. Mount a projected service-account token into the Ferrox pod:
+
+   ```yaml
+   volumes:
+     - name: anthropic-token
+       projected:
+         sources:
+           - serviceAccountToken:
+               audience: https://api.anthropic.com
+               expirationSeconds: 600
+               path: token
+   containers:
+     - name: ferrox
+       volumeMounts:
+         - name: anthropic-token
+           mountPath: /var/run/secrets/anthropic.com
+           readOnly: true
+   ```
+
+**Token lifetimes.** By default Anthropic accepts each identity token only once, so a renewal needs the platform to have rotated the file since the last one. Ferrox starts trying to renew halfway through the Claude token's life. Give the rule a lifetime well above the rotation interval: with `expirationSeconds: 600`, set the rule's `token_lifetime_seconds` to `3600`. Anthropic caps the result at twice the identity token's remaining life, so the Claude token lasts about 20 minutes while the file is rotated about every 8 to 10.
+
+**One file per provider.** Two providers cannot share an `identity_token_file`. Project a separate token for each.
+
+**When no token is available**, requests go to the model's fallback targets and count as failures for the circuit breaker. A model with no fallback answers `503`, and once the circuit breaker has opened, the usual `502` until it lets a probe through. Other providers are not affected.
+
+**Restarts.** The Claude token is kept in memory only. If the Ferrox process restarts while the file still holds an identity token it already exchanged, as when a container crashes inside a running pod, this provider is unavailable until the file is rotated. A new pod gets a new identity token and is not affected. Keep `expirationSeconds` short and configure a fallback to limit the effect.
+
+**Troubleshooting.** Anthropic's denials do not say why. Ferrox logs the status and `request_id`; the reason is in the Claude Console under Workload identity, in the authentication history. Neither token is ever logged. See the [credential metrics](observability.md#provider-credential-metrics) for monitoring.
 
 ---
 

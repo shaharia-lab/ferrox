@@ -49,6 +49,7 @@ use crate::types::{ChatCompletionRequest, ChatCompletionResponse, RequestContext
         (status = 404, description = "Unknown model alias", body = ErrorResponse),
         (status = 429, description = "Rate limited or budget exceeded", body = ErrorResponse),
         (status = 502, description = "Upstream provider error", body = ErrorResponse),
+        (status = 503, description = "No usable credential for the provider", body = ErrorResponse),
     )
 )]
 pub async fn chat_completions(
@@ -210,7 +211,8 @@ pub(crate) async fn dispatch_stream(
 /// over in the fallback chain, without an attempt and without touching its
 /// circuit breaker (not even claiming a half-open probe). When every target
 /// is skipped, the first such reason is the error; otherwise a request no
-/// target served is a 502.
+/// target served is a 502, or a 503 when the pool has no fallback and the
+/// gateway has no usable credential for the primary.
 ///
 /// Returns `(output, provider_name, model_id)` on success.
 pub(crate) async fn dispatch<T, F, Fut>(
@@ -257,6 +259,13 @@ where
                     "{}",
                     log.primary_failed
                 );
+                // With nothing to fall back to, the generic 502 below would
+                // hide that the gateway itself lacks a credential.
+                if pool.fallbacks.is_empty()
+                    && matches!(e, ProxyError::CredentialUnavailable { .. })
+                {
+                    return Err(e);
+                }
             }
             Err(e) => return Err(e),
         }
@@ -435,6 +444,54 @@ mod tests {
         assert_eq!(breaker.state(), CircuitState::HalfOpen);
         assert!(!breaker.probe_in_flight());
         assert!(pool.select_target(|_| true).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_missing_credential_trips_the_breaker_and_is_reported_as_such() {
+        let (pool, config) = pool(
+            "chat-no-credential",
+            "failover",
+            &[Reply::NoCredential],
+            &[],
+        );
+
+        let err = dispatch_chat(&pool, &config.defaults.retry)
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(err, ProxyError::CredentialUnavailable { .. }),
+            "{err}"
+        );
+        assert_eq!(
+            pool.targets[0].circuit_breaker.state(),
+            CircuitState::Open,
+            "counted as a failure"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_credential_fails_over() {
+        let (pool, config) = pool(
+            "chat-no-credential-fallback",
+            "failover",
+            &[Reply::NoCredential],
+            &[Reply::Unavailable],
+        );
+
+        let err = dispatch_chat(&pool, &config.defaults.retry)
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(err, ProxyError::ProviderError { status: 502, .. }),
+            "{err}"
+        );
+        assert_eq!(
+            pool.fallbacks[0].circuit_breaker.state(),
+            CircuitState::Open,
+            "the fallback was tried"
+        );
     }
 
     #[tokio::test]

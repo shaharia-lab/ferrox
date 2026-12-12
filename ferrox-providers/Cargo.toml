@@ -1,6 +1,6 @@
 [package]
 name = "ferrox-providers"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.88"
 description = "OpenAI-compatible translation layer for Anthropic, OpenAI, Google Gemini and AWS Bedrock"
@@ -33,7 +33,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 # Async utilities
-tokio = { version = "1", features = ["net", "time"] }
+tokio = { version = "1", features = ["fs", "net", "rt", "time"] }
 async-trait = "0.1"
 async-stream = "0.3"
 futures = "0.3"
@@ -41,6 +41,7 @@ eventsource-stream = "0.2"
 tokio-stream = "0.1"
 bytes = "1"
 pin-project-lite = "0.2"
+arc-swap = "1"  # lock-free reads of a cached credential
 
 # HTTP client
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
@@ -70,6 +71,7 @@ aws-smithy-types = { version = "1", optional = true }
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 serde_yaml = "0.9"  # config deserialization tests only
+tracing-subscriber = "0.3"  # captures logs to prove credentials stay out of them
 wiremock = "0.6"    # mock HTTP upstream for the stream-parsing tests
 
 [lints.rust]

@@ -77,6 +77,18 @@ providers:
     api_key: "${ANTHROPIC_API_KEY_2:-placeholder}"
     base_url: "https://api.anthropic.com"
 
+  # Workload Identity Federation: no API key. Ferrox exchanges the identity
+  # token in this file for a short-lived Claude token and renews it. Use either
+  # `api_key` or `federation`; each provider needs its own file.
+  # - name: anthropic-federated
+  #   type: anthropic
+  #   federation:
+  #     identity_token_file: /var/run/secrets/anthropic.com/token
+  #     federation_rule_id: "${ANTHROPIC_FEDERATION_RULE_ID}"
+  #     organization_id: "${ANTHROPIC_ORGANIZATION_ID}"
+  #     # service_account_id: "${ANTHROPIC_SERVICE_ACCOUNT_ID}"   # optional
+  #     # workspace_id: "${ANTHROPIC_WORKSPACE_ID}"   # if the rule covers several
+
   - name: openai-primary
     type: openai
     api_key: "${OPENAI_API_KEY:-placeholder}"

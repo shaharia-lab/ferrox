@@ -79,6 +79,9 @@ async fn main() -> Result<(), anyhow::Error> {
     // 5. Build provider registry
     let providers = providers::build_registry(&config.providers, &config.defaults).await?;
     tracing::info!(count = providers.len(), "Providers registered");
+    if let Some(collector) = telemetry::metrics::CredentialCollector::new(&providers) {
+        prometheus::register(Box::new(collector))?;
+    }
 
     // 6. Build model router (RoutePool per alias, circuit breakers initialized)
     let model_router = ModelRouter::from_config(&config, &providers)?;
