@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::anthropic_types::{
+    NativeAnthropicEvent, NativeAnthropicResponse, NativeAnthropicStream,
+};
 use crate::config::{DefaultsConfig, ProviderConfig};
 use crate::error::ProxyError;
 use crate::providers::anthropic_events::AnthropicEventProcessor;
@@ -57,6 +60,49 @@ impl AnthropicAdapter {
     }
 }
 
+impl AnthropicAdapter {
+    /// Send `req` to the upstream's `/v1/messages` and return its successful
+    /// response; an HTTP error status becomes a [`ProxyError::ProviderError`].
+    async fn send(
+        &self,
+        req: &ChatCompletionRequest,
+        model_id: &str,
+        stream: bool,
+    ) -> Result<reqwest::Response, ProxyError> {
+        let extras = extract_anthropic_extras(req, model_id);
+        let body = prepare_body(req, model_id, stream, &extras);
+        let url = format!("{}/v1/messages", self.base_url);
+
+        let mut builder = self
+            .client
+            .post(&url)
+            .header("x-api-key", &self.api_key)
+            .header("anthropic-version", ANTHROPIC_VERSION)
+            .header("content-type", "application/json");
+        for (k, v) in &req.extra_headers {
+            builder = builder.header(k.as_str(), v.as_str());
+        }
+        let resp = builder.json(&body).send().await.map_err(|e| {
+            if e.is_timeout() {
+                ProxyError::UpstreamTimeout(e.to_string())
+            } else {
+                ProxyError::HttpClientError(e)
+            }
+        })?;
+
+        let status = resp.status().as_u16();
+        if status >= 400 {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(ProxyError::ProviderError {
+                provider: self.name.clone(),
+                status,
+                message: text,
+            });
+        }
+        Ok(resp)
+    }
+}
+
 #[async_trait]
 impl ProviderAdapter for AnthropicAdapter {
     fn name(&self) -> &str {
@@ -68,37 +114,7 @@ impl ProviderAdapter for AnthropicAdapter {
         req: &ChatCompletionRequest,
         model_id: &str,
     ) -> Result<ChatCompletionResponse, ProxyError> {
-        let extras = extract_anthropic_extras(req, model_id);
-        let body = prepare_body(req, model_id, false, &extras);
-        let url = format!("{}/v1/messages", self.base_url);
-
-        let mut builder = self
-            .client
-            .post(&url)
-            .header("x-api-key", &self.api_key)
-            .header("anthropic-version", ANTHROPIC_VERSION)
-            .header("content-type", "application/json");
-        for (k, v) in &req.extra_headers {
-            builder = builder.header(k.as_str(), v.as_str());
-        }
-        let resp = builder.json(&body).send().await.map_err(|e| {
-            if e.is_timeout() {
-                ProxyError::UpstreamTimeout(e.to_string())
-            } else {
-                ProxyError::HttpClientError(e)
-            }
-        })?;
-
-        let status = resp.status().as_u16();
-        if status >= 400 {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(ProxyError::ProviderError {
-                provider: self.name.clone(),
-                status,
-                message: text,
-            });
-        }
-
+        let resp = self.send(req, model_id, false).await?;
         let anthropic_resp: AnthropicResponse =
             resp.json().await.map_err(ProxyError::HttpClientError)?;
         Ok(anthropic_to_openai_response(anthropic_resp, model_id))
@@ -109,44 +125,39 @@ impl ProviderAdapter for AnthropicAdapter {
         req: &ChatCompletionRequest,
         model_id: &str,
     ) -> Result<ProviderStream, ProxyError> {
-        let extras = extract_anthropic_extras(req, model_id);
-        let body = prepare_body(req, model_id, true, &extras);
-        let url = format!("{}/v1/messages", self.base_url);
-
-        let mut builder = self
-            .client
-            .post(&url)
-            .header("x-api-key", &self.api_key)
-            .header("anthropic-version", ANTHROPIC_VERSION)
-            .header("content-type", "application/json");
-        for (k, v) in &req.extra_headers {
-            builder = builder.header(k.as_str(), v.as_str());
-        }
-        let resp = builder.json(&body).send().await.map_err(|e| {
-            if e.is_timeout() {
-                ProxyError::UpstreamTimeout(e.to_string())
-            } else {
-                ProxyError::HttpClientError(e)
-            }
-        })?;
-
-        let status = resp.status().as_u16();
-        if status >= 400 {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(ProxyError::ProviderError {
-                provider: self.name.clone(),
-                status,
-                message: text,
-            });
-        }
-
-        let provider_name = self.name.clone();
-        let model_id = model_id.to_string();
-
+        let resp = self.send(req, model_id, true).await?;
         let sse_stream = parse_sse_stream(resp);
-        let chunk_stream = transform_stream(sse_stream, provider_name, model_id);
-
+        let chunk_stream = transform_stream(sse_stream, self.name.clone(), model_id.to_string());
         Ok(Box::pin(chunk_stream))
+    }
+
+    fn supports_native_anthropic(&self) -> bool {
+        true
+    }
+
+    async fn anthropic_messages(
+        &self,
+        req: &ChatCompletionRequest,
+        model_id: &str,
+    ) -> Result<NativeAnthropicResponse, ProxyError> {
+        let resp = self.send(req, model_id, false).await?;
+        let body: serde_json::Map<String, Value> =
+            resp.json().await.map_err(ProxyError::HttpClientError)?;
+        Ok(native_response(body))
+    }
+
+    async fn anthropic_messages_stream(
+        &self,
+        req: &ChatCompletionRequest,
+        model_id: &str,
+    ) -> Result<NativeAnthropicStream, ProxyError> {
+        let resp = self.send(req, model_id, true).await?;
+        let events = native_stream(
+            parse_sse_stream(resp),
+            self.name.clone(),
+            model_id.to_string(),
+        );
+        Ok(Box::pin(events))
     }
 }
 
@@ -831,6 +842,20 @@ struct AnthropicUsage {
     cache_read_input_tokens: Option<u32>,
 }
 
+impl AnthropicUsage {
+    fn into_usage(self) -> Usage {
+        Usage {
+            prompt_tokens: self.input_tokens,
+            completion_tokens: self.output_tokens,
+            total_tokens: self.input_tokens + self.output_tokens,
+            extra: crate::types::cache_usage_extra(
+                self.cache_creation_input_tokens,
+                self.cache_read_input_tokens,
+            ),
+        }
+    }
+}
+
 fn anthropic_to_openai_response(resp: AnthropicResponse, model_id: &str) -> ChatCompletionResponse {
     let mut text_content = String::new();
     let mut reasoning = String::new();
@@ -894,15 +919,7 @@ fn anthropic_to_openai_response(resp: AnthropicResponse, model_id: &str) -> Chat
         _ => "stop".to_string(),
     });
 
-    let usage = resp.usage.map(|u| Usage {
-        prompt_tokens: u.input_tokens,
-        completion_tokens: u.output_tokens,
-        total_tokens: u.input_tokens + u.output_tokens,
-        extra: crate::types::cache_usage_extra(
-            u.cache_creation_input_tokens,
-            u.cache_read_input_tokens,
-        ),
-    });
+    let usage = resp.usage.map(AnthropicUsage::into_usage);
 
     ChatCompletionResponse {
         id: resp.id,
@@ -978,6 +995,77 @@ fn transform_stream(
                 return;
             }
         }
+    }
+}
+
+// ── Native pass-through ──────────────────────────────────────────────────────
+
+/// Wrap an upstream `message` object, reading its `usage` the same way the
+/// translated path does.
+fn native_response(body: serde_json::Map<String, Value>) -> NativeAnthropicResponse {
+    let usage = body
+        .get("usage")
+        .and_then(|u| AnthropicUsage::deserialize(u).ok())
+        .map(AnthropicUsage::into_usage);
+    NativeAnthropicResponse { body, usage }
+}
+
+/// Forward the upstream's SSE events as they came, reading only what the
+/// gateway needs from them: the usage (`message_start` + `message_delta`,
+/// combined exactly as the translated path does), the end of the answer
+/// (`message_stop`), and an upstream `error` event, which becomes an `Err`
+/// just as it does on the translated path. Other events are never parsed.
+///
+/// A stream that ends before `message_stop` ends in an `Err`, so the client
+/// gets an `error` event rather than an answer that looks complete.
+fn native_stream(
+    sse_stream: impl futures::Stream<Item = Result<(Option<String>, String), ProxyError>>
+    + Send
+    + 'static,
+    provider_name: String,
+    model_id: String,
+) -> impl futures::Stream<Item = Result<NativeAnthropicEvent, ProxyError>> + Send + 'static {
+    async_stream::stream! {
+        futures::pin_mut!(sse_stream);
+
+        let mut processor = AnthropicEventProcessor::new(String::new());
+
+        while let Some(item) = sse_stream.next().await {
+            let (event, data) = match item {
+                Ok(v) => v,
+                Err(e) => {
+                    yield Err(e);
+                    return;
+                }
+            };
+
+            let name = event.as_deref().unwrap_or("");
+            let mut usage = None;
+            match name {
+                "message_start" | "message_delta" | "error" => {
+                    for result in processor.process(name, &data, &model_id, &provider_name) {
+                        if let Err(e) = result {
+                            yield Err(e);
+                            return;
+                        }
+                    }
+                    if name == "message_delta" {
+                        usage = processor.usage.take();
+                    }
+                }
+                _ => {}
+            }
+
+            let terminal = name == "message_stop";
+            yield Ok(NativeAnthropicEvent { event, data, usage, terminal });
+            if terminal {
+                return;
+            }
+        }
+
+        yield Err(ProxyError::StreamError(
+            "upstream stream ended before message_stop".to_string(),
+        ));
     }
 }
 
@@ -1846,5 +1934,86 @@ mod tests {
             .expect("reasoning item done");
         let enc = done["item"]["encrypted_content"].as_str().unwrap();
         assert_eq!(decode_anthropic_thinking_signature(enc), Some("sig-s"));
+    }
+
+    // ── Native pass-through (#281) ───────────────────────────────────────────
+
+    fn native_events(frames: &[(&str, &str)]) -> Vec<Result<NativeAnthropicEvent, ProxyError>> {
+        let sse = futures::stream::iter(
+            frames
+                .iter()
+                .map(|(e, d)| Ok((Some(e.to_string()), d.to_string())))
+                .collect::<Vec<_>>(),
+        );
+        futures::executor::block_on(
+            native_stream(sse, "anthropic".into(), "m".into()).collect::<Vec<_>>(),
+        )
+    }
+
+    #[test]
+    fn native_stream_forwards_events_and_reads_usage_on_message_delta() {
+        let sig = r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"s1"}}"#;
+        let out = native_events(&[
+            (
+                "message_start",
+                r#"{"type":"message_start","message":{"usage":{"input_tokens":20,"cache_read_input_tokens":3}}}"#,
+            ),
+            ("content_block_delta", sig),
+            (
+                "message_delta",
+                r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":9}}"#,
+            ),
+            ("message_stop", r#"{"type":"message_stop"}"#),
+            ("ping", r#"{"type":"ping"}"#),
+        ]);
+        let events: Vec<_> = out.into_iter().map(Result::unwrap).collect();
+        assert_eq!(events.len(), 4, "nothing is read after message_stop");
+        assert_eq!(events[1].data, sig, "data is forwarded verbatim");
+        assert!(events[0].usage.is_none() && events[1].usage.is_none());
+        let usage = events[2].usage.as_ref().expect("usage on message_delta");
+        assert_eq!((usage.prompt_tokens, usage.completion_tokens), (20, 9));
+        assert_eq!(
+            crate::types::cache_tokens_from_extra(&usage.extra),
+            (None, Some(3))
+        );
+        assert_eq!(
+            events.iter().map(|e| e.terminal).collect::<Vec<_>>(),
+            [false, false, false, true]
+        );
+    }
+
+    #[test]
+    fn native_stream_ends_in_an_error_without_message_stop() {
+        let out = native_events(&[("ping", r#"{"type":"ping"}"#)]);
+        assert_eq!(out.len(), 2);
+        assert!(matches!(out[1], Err(ProxyError::StreamError(_))));
+    }
+
+    #[test]
+    fn native_stream_turns_an_upstream_error_event_into_an_error() {
+        let out = native_events(&[
+            (
+                "error",
+                r#"{"type":"error","error":{"type":"overloaded_error","message":"busy"}}"#,
+            ),
+            ("message_stop", r#"{"type":"message_stop"}"#),
+        ]);
+        assert_eq!(out.len(), 1);
+        assert!(
+            matches!(&out[0], Err(ProxyError::ProviderError { message, .. }) if message == "busy")
+        );
+    }
+
+    #[test]
+    fn native_response_reads_usage_and_keeps_the_body() {
+        let body: serde_json::Map<String, Value> = serde_json::from_str(
+            r#"{"id":"msg_1","content":[{"type":"redacted_thinking","data":"x"}],"usage":{"input_tokens":5,"output_tokens":2}}"#,
+        )
+        .unwrap();
+        let resp = native_response(body.clone());
+        assert_eq!(resp.body, body);
+        let usage = resp.usage.unwrap();
+        assert_eq!((usage.prompt_tokens, usage.total_tokens), (5, 7));
+        assert!(native_response(serde_json::Map::new()).usage.is_none());
     }
 }

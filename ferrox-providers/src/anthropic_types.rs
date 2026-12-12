@@ -710,6 +710,75 @@ pub fn finish_reason_to_anthropic(reason: &str) -> &str {
     }
 }
 
+// ── Native pass-through: an Anthropic upstream's own answer ─────────────────
+//
+// When an `/anthropic/v1/messages` request is served by an Anthropic-protocol
+// provider, its answer is passed through instead of being rebuilt from the
+// internal OpenAI format. That rebuild joins thinking blocks, drops their
+// signatures and drops `redacted_thinking`, and a client replaying a thinking
+// and tool-use turn needs every block back exactly as it was issued.
+
+/// A non-streaming Messages answer from an Anthropic-protocol provider.
+#[derive(Debug, Clone)]
+pub struct NativeAnthropicResponse {
+    /// The upstream `message` object, every field and content block intact.
+    pub body: serde_json::Map<String, serde_json::Value>,
+    /// Its `usage`, in the internal shape the accounting reads.
+    pub usage: Option<crate::types::Usage>,
+}
+
+impl NativeAnthropicResponse {
+    /// Set the response's `model`, the one field the gateway decides.
+    pub fn with_model(mut self, model: &str) -> Self {
+        self.body
+            .insert("model".to_string(), serde_json::Value::from(model));
+        self
+    }
+}
+
+/// One SSE event of an Anthropic-protocol provider's stream, forwarded
+/// verbatim.
+#[derive(Debug, Clone)]
+pub struct NativeAnthropicEvent {
+    /// The SSE `event:` name, when the upstream sent one.
+    pub event: Option<String>,
+    /// The SSE `data:` payload, unparsed.
+    pub data: String,
+    /// The request's final usage, set on the `message_delta` event only.
+    pub usage: Option<crate::types::Usage>,
+    /// This is the `message_stop` event: the last frame of the answer.
+    pub terminal: bool,
+}
+
+impl NativeAnthropicEvent {
+    /// Set `message.model` on a `message_start` event; any other event is
+    /// returned unchanged, without being parsed.
+    pub fn with_message_model(mut self, model: &str) -> Self {
+        if self.event.as_deref() != Some("message_start") {
+            return self;
+        }
+        if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&self.data)
+            && let Some(message) = v.get_mut("message").and_then(|m| m.as_object_mut())
+        {
+            message.insert("model".to_string(), serde_json::Value::from(model));
+            self.data = v.to_string();
+        }
+        self
+    }
+}
+
+/// A native Anthropic Messages event stream.
+pub type NativeAnthropicStream =
+    futures::stream::BoxStream<'static, Result<NativeAnthropicEvent, crate::error::ProxyError>>;
+
+/// The Anthropic `error` SSE frame for `e`. A mid-stream error carries the same
+/// body the non-streaming path serves; the status is dropped, since the headers
+/// are long gone by the time a stream fails.
+pub fn anthropic_error_frame(e: &crate::error::ProxyError) -> crate::sse::SseFrame {
+    let (_status, body) = crate::error::anthropic_error_body(e);
+    crate::sse::SseFrame::new("error", body.to_string())
+}
+
 // ── Streaming translation: OpenAI chunks → Anthropic SSE events ──────────────
 //
 // The state machine is framework-free: it emits `crate::sse::SseFrame`, so any
@@ -1039,12 +1108,8 @@ mod emitter {
         SseFrame::new("content_block_start", data.to_string())
     }
 
-    /// The mid-stream `error` event carries the same body the non-streaming path
-    /// serves, so both come from `anthropic_error_body`. The status is dropped —
-    /// headers are long gone by the time a stream fails.
     fn make_error_event(e: &ProxyError) -> SseFrame {
-        let (_status, body) = crate::error::anthropic_error_body(e);
-        SseFrame::new("error", body.to_string())
+        super::anthropic_error_frame(e)
     }
 
     fn make_thinking_block_start_event(index: u32) -> SseFrame {
@@ -1161,6 +1226,37 @@ pub fn openai_stream_to_anthropic_sse(
 mod tests {
     use super::*;
     use crate::types::{Choice, Usage};
+
+    // ── Native pass-through ──────────────────────────────────────────────────
+
+    fn native(event: &str, data: &str) -> NativeAnthropicEvent {
+        NativeAnthropicEvent {
+            event: Some(event.to_string()),
+            data: data.to_string(),
+            usage: None,
+            terminal: false,
+        }
+    }
+
+    #[test]
+    fn with_message_model_sets_the_model_on_message_start_only() {
+        let start = native(
+            "message_start",
+            r#"{"type":"message_start","message":{"id":"msg_1","model":"up","content":[]}}"#,
+        )
+        .with_message_model("alias");
+        let v: serde_json::Value = serde_json::from_str(&start.data).unwrap();
+        assert_eq!(v["message"]["model"], "alias");
+        assert_eq!(v["message"]["id"], "msg_1");
+
+        let delta = r#"{"type":"content_block_delta","delta":{"type":"signature_delta","signature":"s"},"model":"up"}"#;
+        assert_eq!(
+            native("content_block_delta", delta)
+                .with_message_model("alias")
+                .data,
+            delta
+        );
+    }
 
     fn text_message(role: &str, content: &str) -> AnthropicMessage {
         AnthropicMessage {

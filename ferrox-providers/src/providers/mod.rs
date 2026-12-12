@@ -19,6 +19,7 @@ use futures::stream::{BoxStream, StreamExt};
 use reqwest::Response;
 use serde_json::{Map, Value};
 
+use crate::anthropic_types::{NativeAnthropicResponse, NativeAnthropicStream};
 use crate::config::{DefaultsConfig, ProviderConfig, ProviderType};
 use crate::error::ProxyError;
 use crate::responses_types::{NativeResponse, NativeResponsesStream};
@@ -71,6 +72,35 @@ pub trait ProviderAdapter: Send + Sync {
     ) -> Result<NativeResponsesStream, ProxyError> {
         Err(native_responses_unsupported(self.name()))
     }
+
+    /// Whether this provider speaks the Anthropic Messages protocol itself, so
+    /// an `/anthropic/v1/messages` request can be answered with the upstream's
+    /// own response ([`anthropic_messages`](Self::anthropic_messages) /
+    /// [`anthropic_messages_stream`](Self::anthropic_messages_stream)) rather
+    /// than one rebuilt from the Chat Completions translation.
+    fn supports_native_anthropic(&self) -> bool {
+        false
+    }
+
+    /// Send an Anthropic Messages request (`req.raw_anthropic_body`) and return
+    /// the upstream's answer as it came.
+    async fn anthropic_messages(
+        &self,
+        _req: &ChatCompletionRequest,
+        _model_id: &str,
+    ) -> Result<NativeAnthropicResponse, ProxyError> {
+        Err(native_anthropic_unsupported(self.name()))
+    }
+
+    /// Streaming [`anthropic_messages`](Self::anthropic_messages): the
+    /// upstream's SSE events, forwarded verbatim.
+    async fn anthropic_messages_stream(
+        &self,
+        _req: &ChatCompletionRequest,
+        _model_id: &str,
+    ) -> Result<NativeAnthropicStream, ProxyError> {
+        Err(native_anthropic_unsupported(self.name()))
+    }
 }
 
 /// Callers check [`ProviderAdapter::supports_native_responses`] first, so
@@ -78,6 +108,14 @@ pub trait ProviderAdapter: Send + Sync {
 fn native_responses_unsupported(provider: &str) -> ProxyError {
     ProxyError::ConfigError(format!(
         "provider '{provider}' does not support native /responses"
+    ))
+}
+
+/// Callers check [`ProviderAdapter::supports_native_anthropic`] first, so
+/// reaching a default `anthropic_messages*` method is a gateway bug.
+fn native_anthropic_unsupported(provider: &str) -> ProxyError {
+    ProxyError::ConfigError(format!(
+        "provider '{provider}' does not support native Anthropic Messages"
     ))
 }
 
