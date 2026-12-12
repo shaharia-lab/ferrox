@@ -62,7 +62,7 @@ A provider has either `api_key` or `federation`, not both. The token is requeste
 
 **One file per provider.** Two providers cannot share an `identity_token_file`. Project a separate token for each.
 
-**When no token is available**, requests go to the model's fallback targets and count as failures for the circuit breaker. A model with no fallback answers `503`. Other providers are not affected.
+**When no token is available**, requests go to the model's fallback targets and count as failures for the circuit breaker. A model with no fallback answers `503`, and once the circuit breaker has opened, the usual `502` until it lets a probe through. Other providers are not affected.
 
 **Restarts.** The Claude token is kept in memory only. If the Ferrox process restarts while the file still holds an identity token it already exchanged, as when a container crashes inside a running pod, this provider is unavailable until the file is rotated. A new pod gets a new identity token and is not affected. Keep `expirationSeconds` short and configure a fallback to limit the effect.
 

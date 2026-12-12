@@ -196,17 +196,25 @@ impl FederatedCredential {
             }
             return Ok(token);
         }
-        self.renewed(None).await
+        self.exchange(None)
+            .await
+            .map_err(|outcome| self.unavailable(outcome.message()))
     }
 
-    /// A different token, after the API answered 401 to `rejected`. The
-    /// rejected token stays cached: if the 401 was a one-off, the next request
-    /// can still use it.
+    /// A different token, after the API answered 401 to `rejected`. Requests
+    /// rejected on the same token share one renewal, however late their 401
+    /// arrives. The rejected token stays cached: if the 401 was a one-off, the
+    /// next request can still use it.
     pub(super) async fn replace(
         self: &Arc<Self>,
         rejected: &Arc<AccessToken>,
     ) -> Result<Arc<AccessToken>, ProxyError> {
-        self.renewed(Some(rejected)).await
+        self.exchange(Some(rejected)).await.map_err(|outcome| {
+            self.unavailable(&format!(
+                "the API rejected the access token, and it could not be replaced: {}",
+                outcome.message()
+            ))
+        })
     }
 
     pub(super) fn unavailable(&self, message: &str) -> ProxyError {
@@ -225,15 +233,6 @@ impl FederatedCredential {
                 .collect(),
             expires_at: (expires_at > 0).then_some(expires_at),
         }
-    }
-
-    async fn renewed(
-        self: &Arc<Self>,
-        stale: Option<&Arc<AccessToken>>,
-    ) -> Result<Arc<AccessToken>, ProxyError> {
-        self.exchange(stale)
-            .await
-            .map_err(|outcome| self.unavailable(outcome.message()))
     }
 
     fn usable(&self, now: Instant) -> Option<Arc<AccessToken>> {
@@ -394,20 +393,34 @@ impl FederatedCredential {
         Some(token)
     }
 
+    /// The API answered 401 to a token this credential issued.
+    pub(super) fn warn_rejected(&self, response: &reqwest::Response) {
+        tracing::warn!(
+            provider = %self.provider,
+            status = response.status().as_u16(),
+            request_id = request_id(response),
+            "The API rejected a federated access token"
+        );
+    }
+
     /// Anthropic's denials are opaque by design; the request id is what finds
     /// the reason in the Claude Console. The body is never read or logged.
     fn warn_refused(&self, response: &reqwest::Response) {
         tracing::warn!(
             provider = %self.provider,
             status = response.status().as_u16(),
-            request_id = response
-                .headers()
-                .get("request-id")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or_default(),
+            request_id = request_id(response),
             "Token endpoint refused the exchange"
         );
     }
+}
+
+fn request_id(response: &reqwest::Response) -> &str {
+    response
+        .headers()
+        .get("request-id")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
 }
 
 /// Counts an exchange when it ends, including one cut short by a panic or a
@@ -568,7 +581,7 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/v1/messages"))
             .and(header("authorization", format!("Bearer {token}").as_str()))
-            .respond_with(ResponseTemplate::new(401))
+            .respond_with(ResponseTemplate::new(401).insert_header("request-id", "req_rejected"))
             .with_priority(1)
             .mount(server)
             .await;
@@ -741,15 +754,15 @@ mod tests {
     #[tokio::test]
     async fn renews_early_in_the_background_with_the_rotated_token() {
         let server = MockServer::start().await;
-        // Old enough to renew after 2s, usable until 3s.
-        mount_exchange(&server, 4, Duration::ZERO).await;
+        // Old enough to renew after 4s, usable until 6s.
+        mount_exchange(&server, 8, Duration::ZERO).await;
         mount_messages(&server).await;
         let file = TokenFile::new("identity-1");
         let adapter = adapter(&server, &file);
         chat(&adapter).await.unwrap();
 
         file.rotate("identity-2");
-        tokio::time::sleep(Duration::from_millis(2100)).await;
+        tokio::time::sleep(Duration::from_millis(4100)).await;
         chat(&adapter).await.unwrap();
         eventually(async || count(&adapter, "success") == 2).await;
         chat(&adapter).await.unwrap();
@@ -769,14 +782,14 @@ mod tests {
     #[tokio::test]
     async fn a_failed_early_renewal_keeps_the_token_until_it_expires() {
         let server = MockServer::start().await;
-        mount_exchange(&server, 4, Duration::ZERO).await;
+        mount_exchange(&server, 8, Duration::ZERO).await;
         mount_messages(&server).await;
         let file = TokenFile::new("identity-1");
         let adapter = adapter(&server, &file);
         chat(&adapter).await.unwrap();
 
         // The file is not rotated, so there is nothing to renew with.
-        tokio::time::sleep(Duration::from_millis(2100)).await;
+        tokio::time::sleep(Duration::from_millis(4100)).await;
         chat(&adapter).await.unwrap();
         eventually(async || count(&adapter, "no_unused_token") == 1).await;
         chat(&adapter).await.unwrap();
@@ -786,7 +799,7 @@ mod tests {
             "early renewals are spaced out"
         );
 
-        tokio::time::sleep(Duration::from_millis(1000)).await;
+        tokio::time::sleep(Duration::from_millis(2000)).await;
         assert_unavailable(chat(&adapter).await);
         assert_eq!(exchanged(&server).await, ["identity-1"], "never resent");
 
@@ -867,7 +880,8 @@ mod tests {
         let adapter = adapter(&server, &file);
 
         // Only the spent identity token is there, so there is no second try.
-        assert_unavailable(chat(&adapter).await);
+        let error = assert_unavailable(chat(&adapter).await);
+        assert!(error.contains("rejected the access token"), "{error}");
         assert_eq!(bearers(&server).await.len(), 1);
 
         file.rotate("identity-2");
@@ -879,6 +893,37 @@ mod tests {
                 "Bearer access-for-identity-2"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn requests_rejected_on_the_same_token_share_one_renewal() {
+        let server = MockServer::start().await;
+        mount_exchange(&server, 600, Duration::ZERO).await;
+        mount_messages(&server).await;
+        let file = TokenFile::new("identity-1");
+        let adapter = adapter(&server, &file);
+        chat(&adapter).await.unwrap();
+
+        // Both requests carry the first token; the second one's 401 arrives
+        // long after the first has renewed.
+        let rejections = std::sync::atomic::AtomicU64::new(0);
+        Mock::given(path("/v1/messages"))
+            .and(header("authorization", "Bearer access-for-identity-1"))
+            .respond_with(move |_: &Request| {
+                let nth = rejections.fetch_add(1, Ordering::Relaxed);
+                ResponseTemplate::new(401).set_delay(Duration::from_millis(300 * nth))
+            })
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        file.rotate("identity-2");
+
+        let (first, second) = futures::join!(chat(&adapter), chat(&adapter));
+
+        first.unwrap();
+        second.unwrap();
+        assert_eq!(exchanged(&server).await, ["identity-1", "identity-2"]);
+        assert_eq!(count(&adapter, "no_unused_token"), 0);
     }
 
     #[tokio::test]
@@ -993,7 +1038,8 @@ mod tests {
         // its HTTP client are under test.
         let logged: Vec<&str> = logged.lines().filter(|l| !l.contains("wiremock")).collect();
         let logged = logged.join("\n");
-        assert!(logged.contains("req_42"), "the request id is logged");
+        assert!(logged.contains("req_42"), "the refused exchange is logged");
+        assert!(logged.contains("req_rejected"), "the API's 401 is logged");
         for text in [&logged, &error, &rejected] {
             assert!(!text.contains("identity-"), "{text}");
             assert!(!text.contains("access-for"), "{text}");

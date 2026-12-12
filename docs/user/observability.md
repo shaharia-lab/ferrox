@@ -190,10 +190,19 @@ These exist only for providers that use [Workload Identity Federation](providers
 | `no_unused_token` | The file still holds a token that was already used. Harmless while the current access token is valid |
 | `interrupted` | The exchange was cut short, for example by shutdown |
 
-Ferrox renews a token when a request needs it, so on an idle gateway the expiry can lie in the past without anything being wrong. Alert on failures instead:
+Ferrox renews a token when a request needs it, so on an idle gateway the expiry can lie in the past without anything being wrong. Alert on failures instead. Each gateway instance holds its own token, so keep the `instance` label when you scrape several.
+
+Exchanges are failing:
 
 ```promql
-sum by (provider) (rate(ferrox_provider_token_exchanges_total{result!~"success|no_unused_token"}[5m])) > 0
+sum by (instance, provider) (rate(ferrox_provider_token_exchanges_total{result!~"success|no_unused_token"}[5m])) > 0
+```
+
+Requests need a token, but the file holds only a used one and no access token is valid. The expression above does not catch this, because no exchange is attempted:
+
+```promql
+sum by (instance, provider) (rate(ferrox_provider_token_exchanges_total{result="no_unused_token"}[5m])) > 0
+unless on (instance, provider) ferrox_provider_token_expiry_timestamp_seconds > time()
 ```
 
 ### Classifier metrics

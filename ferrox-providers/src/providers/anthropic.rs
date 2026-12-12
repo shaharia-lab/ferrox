@@ -124,6 +124,7 @@ impl AnthropicAdapter {
             return Ok(resp);
         }
 
+        federated.warn_rejected(&resp);
         let token = federated.replace(&token).await?;
         let resp = self
             .post(req, body, |b| {
@@ -131,6 +132,7 @@ impl AnthropicAdapter {
             })
             .await?;
         if resp.status() == StatusCode::UNAUTHORIZED {
+            federated.warn_rejected(&resp);
             return Err(federated.unavailable("the API rejected a newly issued token"));
         }
         Ok(resp)

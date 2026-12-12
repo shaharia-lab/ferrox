@@ -2,6 +2,7 @@ use anyhow::{Context, bail};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
+use std::path::Path;
 
 /// The provider-facing slice of the configuration lives in `ferrox-providers`
 /// so adapters can be built without depending on the gateway. Re-exported here
@@ -783,7 +784,7 @@ fn validate_native_responses(config: &Config) -> Result<(), anyhow::Error> {
 /// what it cannot see is a block on another provider type, or another provider
 /// using the same file.
 fn validate_federation(config: &Config) -> Result<(), anyhow::Error> {
-    let mut files: HashMap<&str, &str> = HashMap::new();
+    let mut files: HashMap<&Path, &str> = HashMap::new();
     for p in &config.providers {
         let Some(federation) = &p.federation else {
             continue;
@@ -794,7 +795,7 @@ fn validate_federation(config: &Config) -> Result<(), anyhow::Error> {
                 p.name
             );
         }
-        if let Some(other) = files.insert(&federation.identity_token_file, &p.name) {
+        if let Some(other) = files.insert(Path::new(&federation.identity_token_file), &p.name) {
             bail!(
                 "Providers '{other}' and '{}' share the identity_token_file '{}'; an identity token can be exchanged only once, so each provider needs its own",
                 p.name,
@@ -1434,7 +1435,7 @@ models:
             .push(federated_provider("a", "anthropic", "/run/token"));
         config
             .providers
-            .push(federated_provider("b", "anthropic", "/run/token"));
+            .push(federated_provider("b", "anthropic", "/run/./token"));
         let err = validate(&config).unwrap_err().to_string();
         assert!(err.contains("'a' and 'b' share"), "{err}");
     }
