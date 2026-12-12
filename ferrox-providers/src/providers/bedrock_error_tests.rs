@@ -4,7 +4,6 @@
 //! hand-built SDK errors where it cannot (timeouts, build failures).
 
 use aws_credential_types::credential_fn::provide_credentials_fn;
-use aws_credential_types::provider::SharedCredentialsProvider;
 use aws_sdk_bedrockruntime::error::{ConnectorError, SdkError};
 use aws_sdk_bedrockruntime::operation::converse::ConverseError;
 use futures::StreamExt as _;
@@ -248,7 +247,7 @@ async fn a_model_timeout_is_an_upstream_timeout() {
 fn adapter_from(sdk_config: &aws_config::SdkConfig) -> BedrockAdapter {
     BedrockAdapter {
         name: PROVIDER.to_string(),
-        client: runtime_client(sdk_config),
+        client: runtime_client(sdk_config, Duration::from_millis(50)),
     }
 }
 
@@ -273,6 +272,66 @@ async fn an_unusable_endpoint_is_not_retryable_and_does_not_leak_the_request() {
             other => panic!("{reason}: {other:?}"),
         }
     }
+}
+
+/// With `assume_role`, the STS call that loads the credentials fails first.
+#[tokio::test]
+async fn an_unusable_endpoint_is_recognised_behind_assume_role() {
+    let bad_url: AwsConfig = serde_json::from_value(serde_json::json!({
+        "region": "us-east-1", "endpoint_url": "not a uri",
+        "auth": {"access_key_id": "a", "secret_access_key": "s",
+                 "assume_role": {"role_arn": "arn:aws:iam::123456789012:role/private",
+                                 "external_id": "private-id"}}
+    }))
+    .unwrap();
+    let bad_url = resolve_sdk_config(Some(&bad_url)).await;
+
+    // Built by hand: without a region, `resolve_sdk_config` asks the machine.
+    let keys = aws_credential_types::Credentials::new("a", "s", None, None, "test");
+    let mut base = aws_config::SdkConfig::builder()
+        .behavior_version(aws_config::BehaviorVersion::latest())
+        .credentials_provider(SharedCredentialsProvider::new(keys));
+    base.set_time_source(bad_url.time_source());
+    let base = base.build();
+    let role = aws_config::sts::AssumeRoleProvider::builder("arn:aws:iam::1:role/private")
+        .session_name("ferrox")
+        .configure(&base)
+        .build()
+        .await;
+    let no_region = base
+        .into_builder()
+        .credentials_provider(SharedCredentialsProvider::new(role))
+        .build();
+
+    for (sdk_config, reason) in [(bad_url, "invalid uri"), (no_region, "Missing Region")] {
+        let adapter = adapter_from(&sdk_config);
+        match adapter.chat(&request(), MODEL).await.unwrap_err() {
+            ProxyError::AwsError(message) => {
+                assert!(message.contains(reason), "{message}");
+                assert!(!message.contains("private"), "{message}");
+            }
+            other => panic!("{reason}: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn credentials_that_take_too_long_are_unavailable() {
+    let adapter = adapter_from(
+        &aws_config::SdkConfig::builder()
+            .behavior_version(aws_config::BehaviorVersion::latest())
+            .region(Region::new("us-east-1"))
+            .endpoint_url("http://127.0.0.1:1")
+            .credentials_provider(SharedCredentialsProvider::new(provide_credentials_fn(
+                std::future::pending,
+            )))
+            .build(),
+    );
+    let e = adapter.chat(&request(), MODEL).await.unwrap_err();
+    assert!(
+        matches!(e, ProxyError::CredentialUnavailable { .. }),
+        "{e:?}"
+    );
 }
 
 #[tokio::test]

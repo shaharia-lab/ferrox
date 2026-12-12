@@ -76,8 +76,9 @@ pub enum ProxyError {
     #[error("AWS error: {0}")]
     AwsError(String),
 
-    /// The gateway has no usable credential for a provider whose short-lived
-    /// token it obtains itself. Not the client's fault, so never a 401.
+    /// The gateway has no usable credential for a provider: a short-lived token
+    /// it obtains itself, or AWS credentials. Not the client's fault, so never
+    /// a 401.
     #[error("No usable credential for provider {provider}: {message}")]
     CredentialUnavailable { provider: String, message: String },
 }

@@ -11,9 +11,12 @@
 //! falling back to the standard AWS default credential chain when no explicit
 //! source is configured. See [`resolve_sdk_config`].
 
+use std::time::Duration;
+
 use async_trait::async_trait;
 use aws_config::Region;
 use aws_credential_types::provider::error::CredentialsError;
+use aws_credential_types::provider::{ProvideCredentials, SharedCredentialsProvider, future};
 use aws_sdk_bedrockruntime::operation::RequestId;
 use aws_sdk_bedrockruntime::types::{
     AnyToolChoice, AutoToolChoice, CachePointBlock, CachePointType, ContentBlock,
@@ -54,7 +57,7 @@ impl BedrockAdapter {
         let sdk_config = resolve_sdk_config(cfg.aws.as_ref()).await;
         Ok(Self {
             name: cfg.name.clone(),
-            client: runtime_client(&sdk_config),
+            client: runtime_client(&sdk_config, CREDENTIALS_TIMEOUT),
         })
     }
 }
@@ -65,11 +68,56 @@ impl BedrockAdapter {
 /// and then fails over. Left on, the SDK's standard retry mode would retry
 /// throttling and 5xx inside every one of those attempts, multiplying the two
 /// policies and delaying failover.
-fn runtime_client(sdk_config: &aws_config::SdkConfig) -> aws_sdk_bedrockruntime::Client {
-    let conf = aws_sdk_bedrockruntime::config::Builder::from(sdk_config)
-        .retry_config(aws_sdk_bedrockruntime::config::retry::RetryConfig::disabled())
-        .build();
-    aws_sdk_bedrockruntime::Client::from_conf(conf)
+///
+/// Loading credentials is limited to `credentials_timeout`.
+fn runtime_client(
+    sdk_config: &aws_config::SdkConfig,
+    credentials_timeout: Duration,
+) -> aws_sdk_bedrockruntime::Client {
+    let mut conf = aws_sdk_bedrockruntime::config::Builder::from(sdk_config)
+        .retry_config(aws_sdk_bedrockruntime::config::retry::RetryConfig::disabled());
+    if let Some(inner) = sdk_config.credentials_provider() {
+        conf = conf.credentials_provider(TimedCredentials {
+            inner,
+            timeout: credentials_timeout,
+        });
+    }
+    aws_sdk_bedrockruntime::Client::from_conf(conf.build())
+}
+
+/// How long loading AWS credentials may take. Below the SDK's own limit, which
+/// is 6.2 s for a client without retries.
+const CREDENTIALS_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Reports a credential lookup that takes too long as a [`CredentialsError`].
+/// The SDK's own limit raises an error that cannot be told apart from a failed
+/// connection, so the lookup would be retried instead of failing over.
+#[derive(Debug)]
+struct TimedCredentials {
+    inner: SharedCredentialsProvider,
+    timeout: Duration,
+}
+
+impl ProvideCredentials for TimedCredentials {
+    fn provide_credentials<'a>(&'a self) -> future::ProvideCredentials<'a>
+    where
+        Self: 'a,
+    {
+        future::ProvideCredentials::new(async {
+            match tokio::time::timeout(self.timeout, self.inner.provide_credentials()).await {
+                Ok(result) => result,
+                // Some providers keep the last credentials for an outage.
+                Err(_) => self
+                    .inner
+                    .fallback_on_interrupt()
+                    .ok_or_else(|| CredentialsError::provider_timed_out(self.timeout)),
+            }
+        })
+    }
+
+    fn fallback_on_interrupt(&self) -> Option<aws_credential_types::Credentials> {
+        self.inner.fallback_on_interrupt()
+    }
 }
 
 /// Resolve an [`aws_config::SdkConfig`] from the provider's `aws` block.
@@ -927,8 +975,7 @@ fn is_endpoint_error(e: &(dyn std::error::Error + 'static)) -> bool {
 ///   is a retryable 502 [`ProxyError::ProviderError`];
 /// * credentials that could not be loaded are
 ///   [`ProxyError::CredentialUnavailable`]: another attempt would not help,
-///   another provider would. A lookup that times out has a private error type,
-///   so it stays a 502;
+///   another provider would;
 /// * a request the SDK could not build or address, or a dispatch it rejects as
 ///   a user error, stays a non-retryable [`ProxyError::AwsError`].
 ///
@@ -953,23 +1000,21 @@ where
     if let Some(id) = e.request_id().filter(|id| !message.contains(id)) {
         message = format!("{message} (request id {id})");
     }
-    if let SdkError::DispatchFailure(f) = &e
-        && let Some(cause) = f.as_connector_error().and_then(std::error::Error::source)
-    {
-        if is_endpoint_error(cause) {
-            // Only the root cause: the text of an invalid `endpoint_url`'s
-            // error quotes the whole request.
-            let root = causes(cause).last().unwrap_or(cause);
-            return ProxyError::AwsError(format!(
-                "no usable Bedrock endpoint, check aws.region and aws.endpoint_url: {root}"
-            ));
-        }
-        if cause.is::<CredentialsError>() {
-            return ProxyError::CredentialUnavailable {
-                provider: provider.to_string(),
-                message,
-            };
-        }
+    // Searched for all the way down: with `assume_role`, the STS call that loads
+    // the credentials uses the same region and endpoint, and fails first.
+    if let Some(endpoint) = causes(&e).find(|c| is_endpoint_error(*c)) {
+        // Only the root cause: the text of an invalid `endpoint_url`'s error
+        // quotes the whole request.
+        let root = causes(endpoint).last().unwrap_or(endpoint);
+        return ProxyError::AwsError(format!(
+            "no usable Bedrock endpoint, check aws.region and aws.endpoint_url: {root}"
+        ));
+    }
+    if causes(&e).any(|c| c.is::<CredentialsError>()) {
+        return ProxyError::CredentialUnavailable {
+            provider: provider.to_string(),
+            message,
+        };
     }
     let provider_error = |status: u16| ProxyError::ProviderError {
         provider: provider.to_string(),
@@ -977,11 +1022,12 @@ where
         message: message.clone(),
     };
     match &e {
-        SdkError::ServiceError(ctx) if ctx.raw().status().as_u16() == 408 => {
-            ProxyError::UpstreamTimeout(message)
+        SdkError::ServiceError(_) | SdkError::ResponseError(_) => {
+            match e.raw_response().map_or(502, |r| r.status().as_u16()) {
+                408 => ProxyError::UpstreamTimeout(message),
+                status => provider_error(error_status(status)),
+            }
         }
-        SdkError::ServiceError(ctx) => provider_error(error_status(ctx.raw().status().as_u16())),
-        SdkError::ResponseError(ctx) => provider_error(error_status(ctx.raw().status().as_u16())),
         SdkError::TimeoutError(_) => ProxyError::UpstreamTimeout(message),
         SdkError::DispatchFailure(f) if f.is_timeout() => ProxyError::UpstreamTimeout(message),
         SdkError::DispatchFailure(f) if f.is_user() => ProxyError::AwsError(message),
