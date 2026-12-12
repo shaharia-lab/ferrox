@@ -1,0 +1,261 @@
+//! How a failed Bedrock call is classified (`sdk_err`), through the real
+//! adapter against a mock Bedrock endpoint (`aws.endpoint_url`, static
+//! credentials) where the failure can be produced on the wire, and on
+//! hand-built SDK errors where it cannot (timeouts, build failures).
+
+use aws_sdk_bedrockruntime::error::{ConnectorError, SdkError};
+use aws_sdk_bedrockruntime::operation::converse::ConverseError;
+use futures::StreamExt as _;
+use wiremock::matchers::{method, path_regex};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use super::*;
+
+const PROVIDER: &str = "bedrock-test";
+const MODEL: &str = "anthropic.claude-3-haiku-20240307-v1:0";
+
+async fn adapter(endpoint: &str) -> BedrockAdapter {
+    let cfg: ProviderConfig = serde_json::from_value(serde_json::json!({
+        "name": PROVIDER,
+        "type": "bedrock",
+        "aws": {
+            "region": "us-east-1",
+            "endpoint_url": endpoint,
+            "auth": {"access_key_id": "AKIDTEST", "secret_access_key": "secret"},
+        },
+    }))
+    .unwrap();
+    BedrockAdapter::new(&cfg, &DefaultsConfig::default())
+        .await
+        .unwrap()
+}
+
+fn request() -> ChatCompletionRequest {
+    serde_json::from_value(serde_json::json!({
+        "model": "claude",
+        "messages": [{"role": "user", "content": "hi"}],
+    }))
+    .unwrap()
+}
+
+/// A Bedrock (restJson1) error response: the modeled type in
+/// `x-amzn-errortype`, its message in the body.
+fn bedrock_error(status: u16, error_type: &str, message: &str) -> ResponseTemplate {
+    ResponseTemplate::new(status)
+        .insert_header("x-amzn-errortype", error_type)
+        .insert_header("content-type", "application/json")
+        .set_body_json(serde_json::json!({ "message": message }))
+}
+
+/// A mock Bedrock that answers every request with `response`, and must be
+/// called exactly once: the SDK's own retries are off.
+async fn upstream(response: ResponseTemplate) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path_regex("^/model/.+/converse(-stream)?$"))
+        .respond_with(response)
+        .expect(1)
+        .mount(&server)
+        .await;
+    server
+}
+
+async fn chat_error(server: &MockServer) -> ProxyError {
+    adapter(&server.uri())
+        .await
+        .chat(&request(), MODEL)
+        .await
+        .expect_err("the mock only answers with errors")
+}
+
+async fn stream_error(server: &MockServer) -> ProxyError {
+    match adapter(&server.uri())
+        .await
+        .chat_stream(&request(), MODEL)
+        .await
+    {
+        Ok(_) => panic!("the mock only answers with errors"),
+        Err(e) => e,
+    }
+}
+
+fn assert_provider_error(e: &ProxyError, want_status: u16, want_in_message: &str) {
+    match e {
+        ProxyError::ProviderError {
+            provider,
+            status,
+            message,
+        } => {
+            assert_eq!(provider, PROVIDER);
+            assert_eq!(*status, want_status, "{message}");
+            assert!(
+                message.contains(want_in_message),
+                "modeled message lost: {message}"
+            );
+        }
+        other => panic!("expected ProviderError {want_status}, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn service_errors_keep_their_status_and_modeled_message() {
+    for (status, error_type, message) in [
+        (429, "ThrottlingException", "Too many requests, please wait"),
+        (503, "ServiceUnavailableException", "Bedrock is unavailable"),
+        (500, "InternalServerException", "Internal failure"),
+        (
+            403,
+            "AccessDeniedException",
+            "You don't have access to the model",
+        ),
+        (
+            400,
+            "ValidationException",
+            "The model returned an invalid input",
+        ),
+        (404, "ResourceNotFoundException", "Model not found"),
+    ] {
+        let server = upstream(bedrock_error(status, error_type, message)).await;
+        let e = chat_error(&server).await;
+        assert_provider_error(&e, status, error_type);
+        assert_provider_error(&e, status, message);
+    }
+}
+
+#[tokio::test]
+async fn stream_service_errors_before_the_stream_starts_keep_their_status() {
+    for (status, error_type, message) in [
+        (429, "ThrottlingException", "Too many requests, please wait"),
+        (503, "ServiceUnavailableException", "Bedrock is unavailable"),
+        (
+            400,
+            "ValidationException",
+            "The model returned an invalid input",
+        ),
+    ] {
+        let server = upstream(bedrock_error(status, error_type, message)).await;
+        let e = stream_error(&server).await;
+        assert_provider_error(&e, status, message);
+    }
+}
+
+#[tokio::test]
+async fn unreadable_error_response_keeps_its_status() {
+    let server = upstream(ResponseTemplate::new(502).set_body_string("<html>bad gateway")).await;
+    match chat_error(&server).await {
+        ProxyError::ProviderError {
+            provider, status, ..
+        } => {
+            assert_eq!(provider, PROVIDER);
+            assert_eq!(status, 502);
+        }
+        other => panic!("expected ProviderError 502, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn refused_connection_is_a_retryable_502() {
+    // A port nothing listens on: bind, read the port, close.
+    let addr = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let e = adapter(&format!("http://{addr}"))
+        .await
+        .chat(&request(), MODEL)
+        .await
+        .expect_err("nothing listens there");
+    match e {
+        ProxyError::ProviderError {
+            provider, status, ..
+        } => {
+            assert_eq!(provider, PROVIDER);
+            assert_eq!(status, 502);
+        }
+        other => panic!("expected ProviderError 502, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn sdk_retries_are_disabled() {
+    let client = adapter("http://127.0.0.1:1").await.client;
+    let retry = client
+        .config()
+        .retry_config()
+        .expect("the client carries a retry config");
+    assert_eq!(retry.max_attempts(), 1);
+}
+
+#[tokio::test]
+async fn stream_errors_after_the_stream_started_are_unchanged() {
+    // A 200 whose body is not an event stream: the request succeeded, and the
+    // failure is read inside the stream, which keeps mapping to `AwsError`.
+    let server = upstream(
+        ResponseTemplate::new(200)
+            .insert_header("content-type", "application/vnd.amazon.eventstream")
+            .set_body_bytes(b"not an event stream".to_vec()),
+    )
+    .await;
+    let mut stream = adapter(&server.uri())
+        .await
+        .chat_stream(&request(), MODEL)
+        .await
+        .expect("the stream starts");
+    let first = stream.next().await.expect("the stream yields an item");
+    assert!(matches!(first, Err(ProxyError::AwsError(_))), "{first:?}");
+}
+
+// ── Failures that cannot be produced on the wire ────────────────────────────
+
+fn map(e: SdkError<ConverseError>) -> ProxyError {
+    sdk_err(PROVIDER, e)
+}
+
+#[test]
+fn timeouts_are_upstream_timeouts() {
+    assert!(matches!(
+        map(SdkError::timeout_error("operation timed out")),
+        ProxyError::UpstreamTimeout(_)
+    ));
+    assert!(matches!(
+        map(SdkError::dispatch_failure(ConnectorError::timeout(
+            "connect timed out".into()
+        ))),
+        ProxyError::UpstreamTimeout(_)
+    ));
+}
+
+#[test]
+fn failed_dispatch_is_a_retryable_502() {
+    for failure in [
+        ConnectorError::io("connection reset".into()),
+        ConnectorError::other("could not load credentials".into(), None),
+    ] {
+        match map(SdkError::dispatch_failure(failure)) {
+            ProxyError::ProviderError { status, .. } => assert_eq!(status, 502),
+            other => panic!("expected ProviderError 502, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn build_failures_stay_non_retryable() {
+    assert!(matches!(
+        map(SdkError::construction_failure("missing model id")),
+        ProxyError::AwsError(_)
+    ));
+    assert!(matches!(
+        map(SdkError::dispatch_failure(ConnectorError::user(
+            "invalid uri".into()
+        ))),
+        ProxyError::AwsError(_)
+    ));
+}
+
+#[test]
+fn error_status_falls_back_to_502_for_non_error_statuses() {
+    assert_eq!(error_status(200), 502);
+    assert_eq!(error_status(302), 502);
+    assert_eq!(error_status(429), 429);
+    assert_eq!(error_status(503), 503);
+}
