@@ -11,12 +11,9 @@
 //! falling back to the standard AWS default credential chain when no explicit
 //! source is configured. See [`resolve_sdk_config`].
 
-use std::time::Duration;
-
 use async_trait::async_trait;
 use aws_config::Region;
 use aws_credential_types::provider::error::CredentialsError;
-use aws_credential_types::provider::{ProvideCredentials, SharedCredentialsProvider, future};
 use aws_sdk_bedrockruntime::operation::RequestId;
 use aws_sdk_bedrockruntime::types::{
     AnyToolChoice, AutoToolChoice, CachePointBlock, CachePointType, ContentBlock,
@@ -57,7 +54,7 @@ impl BedrockAdapter {
         let sdk_config = resolve_sdk_config(cfg.aws.as_ref()).await;
         Ok(Self {
             name: cfg.name.clone(),
-            client: runtime_client(&sdk_config, CREDENTIALS_TIMEOUT),
+            client: runtime_client(&sdk_config),
         })
     }
 }
@@ -68,56 +65,11 @@ impl BedrockAdapter {
 /// and then fails over. Left on, the SDK's standard retry mode would retry
 /// throttling and 5xx inside every one of those attempts, multiplying the two
 /// policies and delaying failover.
-///
-/// Loading credentials is limited to `credentials_timeout`.
-fn runtime_client(
-    sdk_config: &aws_config::SdkConfig,
-    credentials_timeout: Duration,
-) -> aws_sdk_bedrockruntime::Client {
-    let mut conf = aws_sdk_bedrockruntime::config::Builder::from(sdk_config)
-        .retry_config(aws_sdk_bedrockruntime::config::retry::RetryConfig::disabled());
-    if let Some(inner) = sdk_config.credentials_provider() {
-        conf = conf.credentials_provider(TimedCredentials {
-            inner,
-            timeout: credentials_timeout,
-        });
-    }
-    aws_sdk_bedrockruntime::Client::from_conf(conf.build())
-}
-
-/// How long loading AWS credentials may take. Below the SDK's own limit, which
-/// is 6.2 s for a client without retries.
-const CREDENTIALS_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// Reports a credential lookup that takes too long as a [`CredentialsError`].
-/// The SDK's own limit raises an error that cannot be told apart from a failed
-/// connection, so the lookup would be retried instead of failing over.
-#[derive(Debug)]
-struct TimedCredentials {
-    inner: SharedCredentialsProvider,
-    timeout: Duration,
-}
-
-impl ProvideCredentials for TimedCredentials {
-    fn provide_credentials<'a>(&'a self) -> future::ProvideCredentials<'a>
-    where
-        Self: 'a,
-    {
-        future::ProvideCredentials::new(async {
-            match tokio::time::timeout(self.timeout, self.inner.provide_credentials()).await {
-                Ok(result) => result,
-                // Some providers keep the last credentials for an outage.
-                Err(_) => self
-                    .inner
-                    .fallback_on_interrupt()
-                    .ok_or_else(|| CredentialsError::provider_timed_out(self.timeout)),
-            }
-        })
-    }
-
-    fn fallback_on_interrupt(&self) -> Option<aws_credential_types::Credentials> {
-        self.inner.fallback_on_interrupt()
-    }
+fn runtime_client(sdk_config: &aws_config::SdkConfig) -> aws_sdk_bedrockruntime::Client {
+    let conf = aws_sdk_bedrockruntime::config::Builder::from(sdk_config)
+        .retry_config(aws_sdk_bedrockruntime::config::retry::RetryConfig::disabled())
+        .build();
+    aws_sdk_bedrockruntime::Client::from_conf(conf)
 }
 
 /// Resolve an [`aws_config::SdkConfig`] from the provider's `aws` block.
@@ -962,6 +914,14 @@ fn is_endpoint_error(e: &(dyn std::error::Error + 'static)) -> bool {
         || e.is::<aws_smithy_runtime_api::client::endpoint::error::ResolveEndpointError>()
 }
 
+/// Whether the SDK could not load credentials. A lookup that takes too long
+/// raises an error of a private type, which only its text identifies.
+fn is_credentials_error(e: &(dyn std::error::Error + 'static)) -> bool {
+    e.is::<CredentialsError>()
+        || e.to_string()
+            .starts_with("identity resolver timed out after")
+}
+
 /// Classify a failed Bedrock call the way the HTTP adapters classify theirs,
 /// so retry, failover and the circuit breaker treat Bedrock like any other
 /// provider (`ferrox`'s `is_retryable` / `should_failover`):
@@ -1010,7 +970,7 @@ where
             "no usable Bedrock endpoint, check aws.region and aws.endpoint_url: {root}"
         ));
     }
-    if causes(&e).any(|c| c.is::<CredentialsError>()) {
+    if causes(&e).any(is_credentials_error) {
         return ProxyError::CredentialUnavailable {
             provider: provider.to_string(),
             message,

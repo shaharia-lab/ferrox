@@ -3,9 +3,13 @@
 //! credentials) where the failure can be produced on the wire, and on
 //! hand-built SDK errors where it cannot (timeouts, build failures).
 
+use aws_config::identity::IdentityCache;
 use aws_credential_types::credential_fn::provide_credentials_fn;
+use aws_credential_types::provider::SharedCredentialsProvider;
+use aws_sdk_bedrockruntime::config::http::HttpResponse;
 use aws_sdk_bedrockruntime::error::{ConnectorError, SdkError};
 use aws_sdk_bedrockruntime::operation::converse::ConverseError;
+use aws_smithy_types::body::SdkBody;
 use futures::StreamExt as _;
 use wiremock::matchers::{method, path_regex};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -238,6 +242,10 @@ async fn a_model_timeout_is_an_upstream_timeout() {
     for e in [
         chat_error(&upstream(response()).await).await,
         stream_error(&upstream(response()).await).await,
+        map(SdkError::response_error(
+            "unreadable",
+            HttpResponse::new(408.try_into().unwrap(), SdkBody::empty()),
+        )),
     ] {
         assert!(matches!(e, ProxyError::UpstreamTimeout(_)), "{e:?}");
     }
@@ -247,7 +255,7 @@ async fn a_model_timeout_is_an_upstream_timeout() {
 fn adapter_from(sdk_config: &aws_config::SdkConfig) -> BedrockAdapter {
     BedrockAdapter {
         name: PROVIDER.to_string(),
-        client: runtime_client(sdk_config, Duration::from_millis(50)),
+        client: runtime_client(sdk_config),
     }
 }
 
@@ -315,6 +323,8 @@ async fn an_unusable_endpoint_is_recognised_behind_assume_role() {
     }
 }
 
+/// The SDK runs one lookup at a time, so most requests here time out waiting
+/// for another's. This also pins the error text `is_credentials_error` relies on.
 #[tokio::test]
 async fn credentials_that_take_too_long_are_unavailable() {
     let adapter = adapter_from(
@@ -322,16 +332,25 @@ async fn credentials_that_take_too_long_are_unavailable() {
             .behavior_version(aws_config::BehaviorVersion::latest())
             .region(Region::new("us-east-1"))
             .endpoint_url("http://127.0.0.1:1")
+            .identity_cache(
+                IdentityCache::lazy()
+                    .load_timeout(std::time::Duration::from_millis(50))
+                    .build(),
+            )
             .credentials_provider(SharedCredentialsProvider::new(provide_credentials_fn(
                 std::future::pending,
             )))
             .build(),
     );
-    let e = adapter.chat(&request(), MODEL).await.unwrap_err();
-    assert!(
-        matches!(e, ProxyError::CredentialUnavailable { .. }),
-        "{e:?}"
-    );
+    let request = request();
+    let calls = (0..4).map(|_| adapter.chat(&request, MODEL));
+    for result in futures::future::join_all(calls).await {
+        let e = result.unwrap_err();
+        assert!(
+            matches!(e, ProxyError::CredentialUnavailable { .. }),
+            "{e:?}"
+        );
+    }
 }
 
 #[tokio::test]
