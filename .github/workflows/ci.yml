@@ -49,7 +49,7 @@ jobs:
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266  # v2
       - name: Install protobuf compiler
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
-      - run: cargo clippy --workspace -- -D warnings
+      - run: cargo clippy --locked --workspace -- -D warnings
 
   # ── Provider crate boundary ───────────────────────────────────────────────────
   # ferrox-providers is consumed standalone by desktop apps (see #142). Its
@@ -92,11 +92,11 @@ jobs:
           [ "$missing" -eq 0 ] || exit 1
 
       - name: Build without framework or AWS deps
-        run: cargo build -p ferrox-providers --no-default-features --features anthropic,openai,gemini
+        run: cargo build --locked -p ferrox-providers --no-default-features --features anthropic,openai,gemini
 
       - name: Assert axum / utoipa / aws-* are absent
         run: |
-          leaked=$(cargo tree -p ferrox-providers \
+          leaked=$(cargo tree --locked -p ferrox-providers \
                      --no-default-features --features anthropic,openai,gemini \
                      -e normal --prefix none \
                    | awk '{print $1}' | sort -u \
@@ -113,12 +113,12 @@ jobs:
       # up through feature unification, but assert it here so the crate's own
       # suite is verified in full regardless of what the gateway happens to enable.
       - name: Test all features
-        run: cargo test -p ferrox-providers --all-features
+        run: cargo test --locked -p ferrox-providers --all-features
 
       - name: Check MSRV (1.88, bedrock excluded — the AWS SDK requires 1.94)
         run: |
           rustup toolchain install 1.88.0 --profile minimal
-          cargo +1.88.0 check -p ferrox-providers --features axum,openapi
+          cargo +1.88.0 check --locked -p ferrox-providers --features axum,openapi
 
   # ── Test ──────────────────────────────────────────────────────────────────────
   # Runs the full test suite including ferrox-cp integration tests which require
@@ -148,7 +148,7 @@ jobs:
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266  # v2
       - name: Install protobuf compiler
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
-      - run: cargo test --workspace -- --test-threads=1
+      - run: cargo test --locked --workspace -- --test-threads=1
 
   # ── Build ─────────────────────────────────────────────────────────────────────
   # Release build for the whole workspace. Catches compile errors that only
@@ -162,7 +162,7 @@ jobs:
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266  # v2
       - name: Install protobuf compiler
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
-      - run: cargo build --release --workspace
+      - run: cargo build --locked --release --workspace
 
   # ── Security audit ────────────────────────────────────────────────────────────
   # Checks all dependencies against the RustSec advisory database.
