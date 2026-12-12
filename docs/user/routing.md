@@ -209,14 +209,14 @@ defaults:
 
 | Error | Retried on the same target? | Fails over? |
 |---|---|---|
-| Upstream timeout | yes | yes |
-| Circuit open | yes | yes |
+| Upstream timeout or failed connection | yes | yes |
+| Circuit open | no, the target is skipped | yes |
 | Provider 5xx | yes | yes |
 | Provider 429 | yes | yes |
-| Stream error | yes | yes |
 | Provider 403 | no | yes |
 | No usable [federated credential](providers.md#workload-identity-federation) | no | yes |
 | Provider 401, 404 | no | no |
 | Rate limited (local) | no | no |
+| Any error after a stream has started | no | no |
 
 A provider's 403 fails over because some providers report an exhausted plan that way. An error that does not fail over is returned to the client immediately.

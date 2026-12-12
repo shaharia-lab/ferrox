@@ -68,8 +68,8 @@ A provider has either `api_key` or `federation`, not both. The token is requeste
 
 **Troubleshooting.** Ferrox logs the status and `request_id` of a refused exchange, never the response or either token:
 
-- `400`: an ID in the `federation` block is malformed, or a required one is missing. The Claude Console keeps no record of these.
-- `401`: Anthropic denied the identity token. The reason is in the Claude Console under Workload identity, in the authentication history. If there is no entry, the `federation_rule_id` is usually wrong.
+- `400`: an ID in the `federation` block is malformed. The Claude Console keeps no record of these.
+- `401`: Anthropic denied the identity token. The reason is in the Claude Console under Workload identity, in the authentication history, for example `workspace_id_required` when the rule covers several workspaces and `workspace_id` is not set. If there is no entry, the `federation_rule_id` is usually wrong.
 
 See the [credential metrics](observability.md#provider-credential-metrics) for monitoring.
 
