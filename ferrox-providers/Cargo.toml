@@ -68,8 +68,10 @@ utoipa = { version = "4", features = ["axum_extras"], optional = true }
 aws-config = { version = "1", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio", "credentials-process", "sso"], optional = true }
 aws-sdk-bedrockruntime = { version = "1", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"], optional = true }
 aws-credential-types = { version = "1", features = ["hardcoded-credentials"], optional = true }
+# Only for its error type, which is matched by type: keep it on the version the
+# SDK uses, or a missing region stops being recognised.
 aws-smithy-http = { version = "0.64", optional = true }
-aws-smithy-runtime-api = { version = "1", optional = true }
+aws-smithy-runtime-api = { version = "1", features = ["client"], optional = true }
 aws-smithy-types = { version = "1", optional = true }
 
 [dev-dependencies]

@@ -16,6 +16,7 @@ use aws_config::Region;
 use aws_config::retry::RetryConfig;
 use aws_credential_types::provider::error::CredentialsError;
 use aws_sdk_bedrockruntime::error::SdkError;
+use aws_sdk_bedrockruntime::operation::RequestId;
 use aws_sdk_bedrockruntime::types::{
     AnyToolChoice, AutoToolChoice, CachePointBlock, CachePointType, ContentBlock,
     ContentBlockDelta, ContentBlockStart, ConversationRole, ConverseOutput, ConverseStreamOutput,
@@ -892,10 +893,10 @@ fn stream_err<E: std::error::Error + 'static>(e: E) -> ProxyError {
 /// in the causes. The SDK's own `DisplayErrorContext` shows them too, but also
 /// appends a debug dump that can hold the request, prompt included.
 fn error_chain(e: &(dyn std::error::Error + 'static)) -> String {
-    causes(e)
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(": ")
+    let mut texts: Vec<String> = causes(e).map(ToString::to_string).collect();
+    // An operation error shows the same text as the modeled error it wraps.
+    texts.dedup();
+    texts.join(": ")
 }
 
 /// An error followed by its causes.
@@ -951,13 +952,20 @@ fn sdk_err<E: std::error::Error + 'static>(provider: &str, e: SdkError<E>) -> Pr
                 provider_error(502, message)
             }
         }
-        SdkError::ServiceError(s) => match s.raw().status().as_u16() {
-            // Bedrock's ModelTimeoutException.
-            408 => ProxyError::UpstreamTimeout(message),
-            status @ 400.. => provider_error(status, message),
-            // Claims success, but holds no readable answer.
-            _ => provider_error(502, message),
-        },
+        SdkError::ServiceError(s) => {
+            // What AWS support asks for.
+            let message = match e.request_id() {
+                Some(id) => format!("{message} (request id {id})"),
+                None => message,
+            };
+            match s.raw().status().as_u16() {
+                // Bedrock's ModelTimeoutException.
+                408 => ProxyError::UpstreamTimeout(message),
+                status @ 400.. => provider_error(status, message),
+                // Claims success, but holds no readable answer.
+                _ => provider_error(502, message),
+            }
+        }
         // An answer that was cut short.
         _ => provider_error(502, message),
     }
@@ -1721,6 +1729,7 @@ mod tests {
                 .respond_with(
                     wiremock::ResponseTemplate::new(status)
                         .insert_header("x-amzn-errortype", kind)
+                        .insert_header("x-amzn-requestid", "req-42")
                         .set_body_json(serde_json::json!({"message": "the reason"})),
                 )
                 // One request per surface: the SDK does not retry.
@@ -1736,8 +1745,9 @@ mod tests {
                         message,
                     } => {
                         assert_eq!((provider.as_str(), got), ("bedrock", status));
-                        assert!(message.contains("the reason"), "{message}");
+                        assert_eq!(message.matches("the reason").count(), 1, "{message}");
                         assert!(message.contains(kind), "{message}");
+                        assert!(message.ends_with("(request id req-42)"), "{message}");
                     }
                     other => panic!("{status}: {other:?}"),
                 }
@@ -1786,8 +1796,13 @@ mod tests {
         );
     }
 
-    /// An adapter on an SDK config built here, with nothing from the machine's
-    /// own AWS setup.
+    /// A config with nothing from the machine's own AWS setup.
+    fn blank_config() -> aws_config::SdkConfig {
+        aws_config::SdkConfig::builder()
+            .behavior_version(aws_config::BehaviorVersion::latest())
+            .build()
+    }
+
     fn adapter_from(sdk_config: &aws_config::SdkConfig) -> BedrockAdapter {
         BedrockAdapter {
             name: "bedrock".to_string(),
@@ -1806,8 +1821,7 @@ mod tests {
             Err(CredentialsError::not_loaded("expired session"))
         });
         let adapter = adapter_from(
-            &resolve_sdk_config(None)
-                .await
+            &blank_config()
                 .into_builder()
                 .region(Region::new("us-east-1"))
                 .endpoint_url("http://127.0.0.1:1")
@@ -1827,9 +1841,12 @@ mod tests {
     /// message must not carry the prompt into the logs.
     #[tokio::test]
     async fn a_request_that_cannot_be_sent_is_not_retryable() {
-        let mut no_region = resolve_sdk_config(None).await.into_builder();
-        no_region.set_region(None);
-        let no_region = adapter_from(&no_region.credentials_provider(test_credentials()).build());
+        let no_region = adapter_from(
+            &blank_config()
+                .into_builder()
+                .credentials_provider(test_credentials())
+                .build(),
+        );
         let bad_endpoint = adapter("not a uri", static_keys()).await;
         let valid = adapter("http://127.0.0.1:1", static_keys()).await;
 
@@ -1865,8 +1882,7 @@ mod tests {
             TimeoutConfig::builder().read_timeout(timeout),
         ] {
             let adapter = adapter_from(
-                &resolve_sdk_config(None)
-                    .await
+                &blank_config()
                     .into_builder()
                     .region(Region::new("us-east-1"))
                     .endpoint_url(server.uri())
