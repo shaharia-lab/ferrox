@@ -35,8 +35,13 @@ machine), and Anthropic thinking-signature capture/replay with model-aware
 `reasoning_effort`. `providers-v0.4.0` adds `ProxyError::ProviderStreamError` (an
 OpenAI-format upstream's in-band `{"error":…}` stream frame, kept as received)
 and `openai_stream_error_data`; matching `ProxyError` exhaustively needs the new
-arm. Each is a plain git tag, **not** a GitHub Release, and is
-versioned independently of Ferrox's own `v*` gateway releases.
+arm. Version 0.5.0 adds Anthropic Workload Identity Federation:
+`ProviderConfig::federation`, `ProxyError::CredentialUnavailable` and
+`ProviderAdapter::credential_stats`; building `ProviderConfig` as a struct literal
+or matching `ProxyError` exhaustively needs the new field or arm, and a federated
+provider must be called from a Tokio runtime. Each is a plain git tag, **not** a
+GitHub Release, and is versioned independently of Ferrox's own `v*` gateway
+releases.
 
 The crate is not on crates.io yet, so a git dependency is the only way to consume
 it. To track work that has landed on `main` but is not yet tagged, pin a commit

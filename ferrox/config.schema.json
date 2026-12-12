@@ -174,6 +174,7 @@
           "description": "API base URL including the version prefix. The adapter appends /chat/completions (OpenAI/GLM) or the provider-specific path. Must NOT end with /chat/completions. Examples: 'https://api.openai.com/v1', 'https://api.z.ai/api/paas/v4'."
         },
         "aws": { "$ref": "#/definitions/AwsConfig" },
+        "federation": { "$ref": "#/definitions/FederationConfig" },
         "timeouts": { "$ref": "#/definitions/TimeoutsConfig" },
         "circuit_breaker": { "$ref": "#/definitions/CircuitBreakerConfig" },
         "responses": {
@@ -189,6 +190,29 @@
       },
       "then": {
         "properties": { "type": { "const": "openai" } }
+      },
+      "dependencies": {
+        "federation": {
+          "properties": { "type": { "const": "anthropic" } },
+          "not": { "required": ["api_key"] }
+        }
+      }
+    },
+    "FederationConfig": {
+      "type": "object",
+      "required": ["identity_token_file", "federation_rule_id", "organization_id"],
+      "additionalProperties": false,
+      "description": "Anthropic Workload Identity Federation: exchange an OIDC identity token for a short-lived Claude API token. Only for type 'anthropic', instead of api_key.",
+      "properties": {
+        "identity_token_file": {
+          "type": "string",
+          "minLength": 1,
+          "description": "File holding the identity token. Reread for every exchange. Each provider needs its own file."
+        },
+        "federation_rule_id": { "type": "string", "minLength": 1, "description": "Federation rule to evaluate (fdrl_...)." },
+        "organization_id": { "type": "string", "minLength": 1, "description": "UUID of the Anthropic organization." },
+        "service_account_id": { "type": "string", "minLength": 1, "description": "The rule's target service account (svac_...)." },
+        "workspace_id": { "type": "string", "minLength": 1, "description": "Workspace to scope the token to (wrkspc_...). Required when the rule covers more than one." }
       }
     },
     "AwsConfig": {

@@ -2,6 +2,8 @@
 pub mod anthropic;
 #[cfg(any(feature = "anthropic", feature = "bedrock"))]
 pub mod anthropic_events;
+#[cfg(feature = "anthropic")]
+mod anthropic_federation;
 #[cfg(feature = "bedrock")]
 pub mod bedrock;
 #[cfg(feature = "gemini")]
@@ -28,9 +30,25 @@ use crate::types::{ChatCompletionChunk, ChatCompletionRequest, ChatCompletionRes
 
 pub type ProviderStream = BoxStream<'static, Result<ChatCompletionChunk, ProxyError>>;
 
+/// What a provider's self-renewing credential has done so far, for metrics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CredentialStats {
+    /// Token exchanges per result. Every result is listed, also at zero.
+    pub exchanges: Vec<(&'static str, u64)>,
+    /// Unix time, in seconds, the current token expires at. `None` until one
+    /// has been obtained.
+    pub expires_at: Option<u64>,
+}
+
 #[async_trait]
 pub trait ProviderAdapter: Send + Sync {
     fn name(&self) -> &str;
+
+    /// Figures on a credential the adapter obtains and renews itself. `None`
+    /// for a provider that does not, such as one with a static key.
+    fn credential_stats(&self) -> Option<CredentialStats> {
+        None
+    }
 
     async fn chat(
         &self,

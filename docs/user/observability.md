@@ -169,6 +169,33 @@ a failover to a provider that does not cache).
 | `ferrox_circuit_breaker_state` | Gauge | `provider`, `model_alias` | State: `0`=closed, `1`=open, `2`=half-open. A classifier's breaker reports `provider="classifier:<id>"` with an empty `model_alias` |
 | `ferrox_circuit_breaker_trips_total` | Counter | `provider` | Times a circuit transitioned to open |
 
+### Provider credential metrics
+
+These exist only for providers that use [Workload Identity Federation](providers.md#workload-identity-federation).
+
+| Metric | Type | Labels | Description |
+|---|---|---|---|
+| `ferrox_provider_token_exchanges_total` | Counter | `provider`, `result` | Attempts to exchange the identity token for an access token |
+| `ferrox_provider_token_expiry_timestamp_seconds` | Gauge | `provider` | Unix time the current access token expires at. Absent until one has been obtained |
+
+`result` is one of:
+
+| `result` | Meaning |
+|---|---|
+| `success` | A new access token was issued |
+| `denied` | Anthropic rejected the identity token or the request |
+| `unreachable` | Connection error, timeout, `408`, `429` or `5xx`; the identity token can be tried again |
+| `invalid_response` | The answer held no usable token |
+| `file_error` | The identity token file is missing, unreadable or empty |
+| `no_unused_token` | The file still holds a token that was already used. Harmless while the current access token is valid |
+| `interrupted` | The exchange was cut short, for example by shutdown |
+
+Ferrox renews a token when a request needs it, so on an idle gateway the expiry can lie in the past without anything being wrong. Alert on failures instead:
+
+```promql
+sum by (provider) (rate(ferrox_provider_token_exchanges_total{result!~"success|no_unused_token"}[5m])) > 0
+```
+
 ### Classifier metrics
 
 These exist only for [classified aliases](routing.md#classified-aliases).

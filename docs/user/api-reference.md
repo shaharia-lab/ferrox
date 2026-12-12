@@ -185,6 +185,7 @@ All errors use OpenAI error format:
 | 500 | `stream_error` | Upstream streaming failure |
 | 502 | `circuit_open` | Circuit breaker open; all targets unavailable |
 | 502 | `provider_error` | Provider returned an error |
+| 503 | `credential_unavailable` | Ferrox could not obtain a [federated token](providers.md#workload-identity-federation) for the provider, and the model has no fallback |
 | 504 | `upstream_timeout` | Provider did not respond in time |
 
 ---

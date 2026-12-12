@@ -665,6 +665,7 @@ mod tests {
             api_key: Some("sk-test".to_string()),
             base_url: base_url.map(str::to_string),
             aws: None,
+            federation: None,
             timeouts: None,
             circuit_breaker: None,
             responses: Default::default(),

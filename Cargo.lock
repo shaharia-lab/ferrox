@@ -1402,9 +1402,10 @@ dependencies = [
 
 [[package]]
 name = "ferrox-providers"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
+ "arc-swap",
  "async-stream",
  "async-trait",
  "aws-config",
@@ -1426,6 +1427,7 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tracing",
+ "tracing-subscriber",
  "utoipa",
  "uuid",
  "wiremock",

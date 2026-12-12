@@ -97,6 +97,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "No usable credential for the provider",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -279,6 +289,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "No usable credential for the provider",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -414,6 +434,16 @@
           },
           "502": {
             "description": "Upstream provider error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No usable credential for the provider",
             "content": {
               "application/json": {
                 "schema": {
