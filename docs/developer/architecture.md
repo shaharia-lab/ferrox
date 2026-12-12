@@ -266,6 +266,7 @@ ferrox-providers/src/
     mod.rs            ProviderAdapter trait, ProviderRegistry, parse_sse_stream
     anthropic.rs      Anthropic Messages API adapter          [feature: anthropic]
     anthropic_events.rs  Anthropic streaming event processor
+    anthropic_federation.rs  Workload Identity Federation token exchange and renewal
     openai.rs         OpenAI Chat Completions adapter         [feature: openai]
     gemini.rs         Gemini generateContent adapter          [feature: gemini]
     bedrock.rs        AWS Bedrock Converse adapter            [feature: bedrock]

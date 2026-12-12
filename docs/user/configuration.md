@@ -112,6 +112,17 @@ providers:
       failure_threshold: 3
 ```
 
+An Anthropic provider can use [Workload Identity Federation](providers.md#workload-identity-federation) instead of an `api_key`:
+
+```yaml
+  - name: anthropic-federated
+    type: anthropic
+    federation:
+      identity_token_file: /var/run/secrets/anthropic.com/token
+      federation_rule_id: "${ANTHROPIC_FEDERATION_RULE_ID}"
+      organization_id: "${ANTHROPIC_ORGANIZATION_ID}"
+```
+
 For Bedrock, omit `api_key` and configure the `aws` block. With no `aws.auth`,
 credentials come from the AWS default chain (environment variables, `~/.aws` /
 SSO, instance roles, IRSA). See [providers.md](providers.md#aws-bedrock) for the
@@ -128,9 +139,10 @@ static-keys / profile / AssumeRole auth modes.
 |---|---|---|
 | `name` | yes | Unique identifier used in model routing |
 | `type` | yes | Provider type: `anthropic`, `openai`, `gemini`, `bedrock`, `glm` |
-| `api_key` | yes* | API key (*not required for Bedrock) |
+| `api_key` | yes* | API key (*not required for Bedrock, or for Anthropic with `federation`) |
 | `base_url` | no | Override the default endpoint. Must include the API version prefix (e.g. `https://api.openai.com/v1`). The adapter appends only `/chat/completions`. |
 | `aws` | no | AWS config (Bedrock only): `region`, optional `endpoint_url`, and `auth` (static keys / `profile` / `assume_role`). |
+| `federation` | no | Anthropic only, instead of `api_key`: `identity_token_file`, `federation_rule_id`, `organization_id`, and optional `service_account_id` and `workspace_id`. See [Workload Identity Federation](providers.md#workload-identity-federation). |
 | `timeouts` | no | Per-provider timeout overrides |
 | `circuit_breaker` | no | Per-provider circuit breaker overrides |
 | `responses` | no | How [`POST /v1/responses`](api-reference.md#post-v1responses) reaches this provider: `translate` (default, every type) or `native` (`type: openai` only — the client's body is sent to `{base_url}/responses` unchanged except for `model`, and the answer is passed through). See [native Responses passthrough](providers.md#native-responses-api-passthrough). |

@@ -786,6 +786,7 @@ mod tests {
                 api_key: Some("k".into()),
                 base_url: None,
                 aws: None,
+                federation: None,
                 timeouts: None,
                 circuit_breaker: None,
                 responses: Default::default(),

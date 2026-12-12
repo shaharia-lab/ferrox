@@ -59,6 +59,7 @@ fn proxy_error_to_anthropic_response(e: &ProxyError) -> Response {
         (status = 404, description = "Unknown model alias", body = ErrorResponse),
         (status = 429, description = "Rate limited or budget exceeded", body = ErrorResponse),
         (status = 502, description = "Upstream provider error", body = ErrorResponse),
+        (status = 503, description = "No usable credential for the provider", body = ErrorResponse),
     )
 )]
 pub async fn anthropic_messages(

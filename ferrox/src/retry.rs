@@ -29,6 +29,7 @@ pub fn is_retryable(e: &ProxyError) -> bool {
         ProxyError::ConfigError(_) => false,
         ProxyError::SerializationError(_) => false,
         ProxyError::AwsError(_) => false,
+        ProxyError::CredentialUnavailable { .. } => false,
         ProxyError::BudgetExceeded(_) => false,
     }
 }
@@ -54,8 +55,16 @@ pub fn is_retryable(e: &ProxyError) -> bool {
 /// gateway's own auth rejection is `ProxyError::Forbidden`, which must NOT
 /// trigger failover — a client's bad virtual key should fail closed, not burn
 /// the fallback provider's quota.
+///
+/// [`ProxyError::CredentialUnavailable`] is the same case: the adapter already
+/// tried to renew its token, so only another provider can serve the request.
 pub fn should_failover(e: &ProxyError) -> bool {
-    is_retryable(e) || matches!(e, ProxyError::ProviderError { status: 403, .. })
+    is_retryable(e)
+        || matches!(
+            e,
+            ProxyError::ProviderError { status: 403, .. }
+                | ProxyError::CredentialUnavailable { .. }
+        )
 }
 
 /// Execute an async operation with retries on the **same target**.
@@ -335,6 +344,16 @@ mod tests {
     #[test]
     fn aws_error_not_retryable() {
         assert!(!is_retryable(&ProxyError::AwsError("aws".into())));
+    }
+
+    #[test]
+    fn unavailable_credential_fails_over_without_retrying() {
+        let e = ProxyError::CredentialUnavailable {
+            provider: "p".into(),
+            message: "m".into(),
+        };
+        assert!(!is_retryable(&e));
+        assert!(should_failover(&e));
     }
 
     // ── backoff_duration ─────────────────────────────────────────────────────

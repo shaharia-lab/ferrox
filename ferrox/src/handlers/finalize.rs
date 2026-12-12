@@ -552,6 +552,7 @@ pub(crate) fn http_status_for_error(e: &ProxyError) -> u16 {
         ProxyError::CircuitOpen(_)
         | ProxyError::ProviderError { .. }
         | ProxyError::ProviderStreamError { .. } => 502,
+        ProxyError::CredentialUnavailable { .. } => 503,
         ProxyError::UpstreamTimeout(_) => 504,
         _ => 500,
     }
@@ -573,6 +574,7 @@ pub(crate) fn error_type_label(e: &ProxyError) -> &'static str {
         ProxyError::StreamError(_) => "stream_error",
         ProxyError::HttpClientError(_) => "http_client_error",
         ProxyError::AwsError(_) => "aws_error",
+        ProxyError::CredentialUnavailable { .. } => "credential_unavailable",
         _ => "internal",
     }
 }
@@ -1039,6 +1041,14 @@ mod tests {
                 "upstream_timeout",
             ),
             (ProxyError::StreamError("x".into()), 500, "stream_error"),
+            (
+                ProxyError::CredentialUnavailable {
+                    provider: "x".into(),
+                    message: "x".into(),
+                },
+                503,
+                "credential_unavailable",
+            ),
         ];
         for (e, status, label) in cases {
             assert_eq!(http_status_for_error(&e), status, "{e:?}");

@@ -1,8 +1,14 @@
+use std::sync::Arc;
+
 use once_cell::sync::Lazy;
+use prometheus::core::{Collector, Desc};
+use prometheus::proto::MetricFamily;
 use prometheus::{
-    CounterVec, GaugeVec, HistogramVec, TextEncoder, register_counter_vec, register_gauge_vec,
-    register_histogram_vec,
+    CounterVec, GaugeVec, HistogramVec, Opts, TextEncoder, register_counter_vec,
+    register_gauge_vec, register_histogram_vec,
 };
+
+use crate::providers::{ProviderAdapter, ProviderRegistry};
 
 // ── Request counters / histograms ─────────────────────────────────────────────
 
@@ -242,6 +248,94 @@ pub static CLASSIFIER_DURATION_SECONDS: Lazy<HistogramVec> = Lazy::new(|| {
     .expect("register ferrox_classifier_duration_seconds")
 });
 
+// ── Provider credentials ──────────────────────────────────────────────────────
+
+/// Reports the credentials that providers obtain and renew themselves. The
+/// adapters keep the figures, since their crate has no metrics dependency;
+/// they are read when the metrics are scraped.
+pub struct CredentialCollector {
+    providers: Vec<Arc<dyn ProviderAdapter>>,
+    descs: Vec<Desc>,
+}
+
+impl CredentialCollector {
+    /// `None` when no provider has such a credential.
+    pub fn new(providers: &ProviderRegistry) -> Option<Self> {
+        let providers: Vec<_> = providers
+            .values()
+            .filter(|p| p.credential_stats().is_some())
+            .cloned()
+            .collect();
+        if providers.is_empty() {
+            return None;
+        }
+        let (exchanges, expiry) = Self::metrics();
+        let descs = exchanges
+            .desc()
+            .into_iter()
+            .chain(expiry.desc())
+            .cloned()
+            .collect();
+        Some(Self { providers, descs })
+    }
+
+    fn metrics() -> (CounterVec, GaugeVec) {
+        (
+            CounterVec::new(
+                Opts::new(
+                    "ferrox_provider_token_exchanges_total",
+                    "Exchanges of an identity token for a provider access token",
+                ),
+                &["provider", "result"],
+            )
+            .expect("define ferrox_provider_token_exchanges_total"),
+            GaugeVec::new(
+                Opts::new(
+                    "ferrox_provider_token_expiry_timestamp_seconds",
+                    "Unix time the current provider access token expires at",
+                ),
+                &["provider"],
+            )
+            .expect("define ferrox_provider_token_expiry_timestamp_seconds"),
+        )
+    }
+}
+
+impl Collector for CredentialCollector {
+    fn desc(&self) -> Vec<&Desc> {
+        self.descs.iter().collect()
+    }
+
+    fn collect(&self) -> Vec<MetricFamily> {
+        // Built per scrape, so concurrent scrapes cannot count twice.
+        let (exchanges, expiry) = Self::metrics();
+        for provider in &self.providers {
+            let Some(stats) = provider.credential_stats() else {
+                continue;
+            };
+            for (result, count) in stats.exchanges {
+                exchanges
+                    .with_label_values(&[provider.name(), result])
+                    .inc_by(count as f64);
+            }
+            if let Some(expires_at) = stats.expires_at {
+                expiry
+                    .with_label_values(&[provider.name()])
+                    .set(expires_at as f64);
+            }
+        }
+        let mut families = exchanges.collect();
+        // No token obtained yet: no series, rather than an empty family.
+        families.extend(
+            expiry
+                .collect()
+                .into_iter()
+                .filter(|family| !family.get_metric().is_empty()),
+        );
+        families
+    }
+}
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 /// Render all registered metrics in Prometheus text format.
@@ -356,5 +450,56 @@ mod tests {
 
         assert_eq!(token_series("test-readonly", "cache_read"), Some(3968.0));
         assert_eq!(token_series("test-readonly", "cache_write"), None);
+    }
+
+    #[tokio::test]
+    async fn self_renewed_credentials_are_reported_per_provider() {
+        let providers = |config| async move {
+            let config: Vec<crate::config::ProviderConfig> =
+                serde_json::from_value(config).unwrap();
+            crate::providers::build_registry(&config, &Default::default())
+                .await
+                .unwrap()
+        };
+        let static_key = serde_json::json!({"name": "key", "type": "anthropic", "api_key": "k"});
+        let federated = serde_json::json!({
+            "name": "federated", "type": "anthropic",
+            "federation": {"identity_token_file": "/nonexistent",
+                           "federation_rule_id": "r", "organization_id": "o"}
+        });
+
+        let none = providers(serde_json::json!([static_key])).await;
+        assert!(CredentialCollector::new(&none).is_none());
+
+        let both = providers(serde_json::json!([static_key, federated])).await;
+        let request = serde_json::from_value(serde_json::json!({
+            "model": "m", "messages": []
+        }))
+        .unwrap();
+        assert!(both["federated"].chat(&request, "m").await.is_err());
+
+        let registry = prometheus::Registry::new();
+        registry
+            .register(Box::new(CredentialCollector::new(&both).unwrap()))
+            .unwrap();
+        // Scraping twice must not count twice.
+        registry.gather();
+        let text = TextEncoder::new()
+            .encode_to_string(&registry.gather())
+            .unwrap();
+        assert!(
+            text.contains(
+                r#"ferrox_provider_token_exchanges_total{provider="federated",result="file_error"} 1"#
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                r#"ferrox_provider_token_exchanges_total{provider="federated",result="success"} 0"#
+            ),
+            "{text}"
+        );
+        assert!(!text.contains(r#"provider="key""#), "{text}");
+        assert!(!text.contains("expiry_timestamp"), "no token yet: {text}");
     }
 }
