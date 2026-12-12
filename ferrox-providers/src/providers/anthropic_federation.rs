@@ -529,6 +529,10 @@ mod tests {
                         "access_token": format!("access-for-{}", body["assertion"].as_str().unwrap()),
                         "token_type": "Bearer",
                         "expires_in": expires_in,
+                        "scope": "workspace:developer",
+                        // Undocumented fields the live endpoint also returns.
+                        "next_challenge": "",
+                        "next_challenge_expires_in": 0,
                     }))
             })
             .mount(server)
