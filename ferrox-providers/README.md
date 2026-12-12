@@ -105,6 +105,20 @@ With the `axum` feature enabled you get that adapter for axum 0.7 for free, as
 other axum version, take the frames and write the two-line mapping above — do
 not enable the feature, or you will compile a second axum into your tree.
 
+### Anthropic pass-through
+
+An adapter that speaks the Messages protocol itself (`AnthropicAdapter`)
+reports `supports_native_anthropic()`, and `anthropic_messages` /
+`anthropic_messages_stream` return the upstream's own answer
+(`NativeAnthropicResponse`, or a stream of `NativeAnthropicEvent`) for a
+request carrying `raw_anthropic_body`. Use them to serve an Anthropic-native
+surface without the translation, which joins thinking blocks and drops their
+signatures and `redacted_thinking`. Each item carries the usage the accounting
+needs (`message_delta` on a stream) and a `terminal` flag on `message_stop`;
+`with_model` / `with_message_model` set the reported model, and an upstream
+`error` event or a stream cut before `message_stop` arrives as an `Err`
+(`anthropic_error_frame` renders it).
+
 ### Error bodies
 
 `ProxyError` maps onto either provider dialect, framework-free — each returns the

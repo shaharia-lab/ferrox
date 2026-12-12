@@ -34,6 +34,7 @@ use crate::telemetry::metrics::{
 };
 use crate::types::{ChatCompletionChunk, RequestContext, Usage};
 use crate::usage_writer::{UsageEvent, UsageWriter};
+use ferrox_providers::anthropic_types::NativeAnthropicEvent;
 use ferrox_providers::responses_types::NativeResponsesEvent;
 
 /// Which inbound surface a request arrived on. Only selects the log message,
@@ -371,8 +372,9 @@ impl RequestFinalizer {
     }
 }
 
-/// A stream item that may carry the request's token usage: a chat chunk, or
-/// the terminal event of a native Responses stream.
+/// A stream item that may carry the request's token usage: a chat chunk, the
+/// terminal event of a native Responses stream, or the `message_delta` of a
+/// native Anthropic stream.
 pub(crate) trait Metered {
     fn usage(&self) -> Option<&Usage>;
 
@@ -400,6 +402,18 @@ impl Metered for NativeResponsesEvent {
     /// frame the client gets.
     fn is_terminal(&self) -> bool {
         self.usage.is_some()
+    }
+}
+
+impl Metered for NativeAnthropicEvent {
+    fn usage(&self) -> Option<&Usage> {
+        self.usage.as_ref()
+    }
+
+    /// `message_stop` is the last frame the client gets; the usage arrived on
+    /// the `message_delta` before it.
+    fn is_terminal(&self) -> bool {
+        self.terminal
     }
 }
 
