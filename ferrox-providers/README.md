@@ -17,7 +17,7 @@ places.
 
 ```toml
 [dependencies]
-ferrox-providers = { git = "https://github.com/shaharia-lab/ferrox", tag = "providers-v0.4.0",
+ferrox-providers = { git = "https://github.com/shaharia-lab/ferrox", tag = "providers-v0.5.1",
                      default-features = false, features = ["anthropic", "openai"] }
 ```
 
@@ -42,7 +42,8 @@ Anthropic Workload Identity Federation:
 or matching `ProxyError` exhaustively needs the new field or arm, and a federated
 provider must be called from a Tokio runtime. Version 0.5.1 reports Bedrock
 failures with the same `ProxyError` variants as the other adapters instead of
-`AwsError` for all of them, and turns the AWS SDK's own retries off. Each is a
+`AwsError` for all of them, turns the AWS SDK's own retries off, and keeps
+request text out of Bedrock error messages (`providers-v0.5.1`). Each is a
 plain git tag, **not** a GitHub Release, and is versioned independently of
 Ferrox's own `v*` gateway releases.
 
