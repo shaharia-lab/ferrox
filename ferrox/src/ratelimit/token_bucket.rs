@@ -2,6 +2,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 const NANOS_PER_MINUTE: u64 = 60_000_000_000;
+/// Used tokens are carried over to a new limit in billionths of a token.
+const TOKEN: u128 = 1_000_000_000;
 
 /// Lock-free token bucket holding up to `burst` tokens and gaining
 /// `requests_per_minute` tokens a minute.
@@ -16,6 +18,8 @@ const NANOS_PER_MINUTE: u64 = 60_000_000_000;
 ///
 /// Limits are per gateway instance.
 pub struct TokenBucket {
+    requests_per_minute: u32,
+    burst: u32,
     created: Instant,
     /// When the bucket is full again. In the past, it is full now.
     full_at: AtomicU64,
@@ -24,6 +28,10 @@ pub struct TokenBucket {
     refill_time: Option<u64>,
     /// Time to refill the whole bucket.
     full_refill_time: u64,
+    /// Tokens used under an earlier limit that did not fit in this bucket, in
+    /// units of 1/[`TOKEN`]. They do not hold up requests under this limit, but
+    /// count again under the next one.
+    excess: u128,
 }
 
 impl TokenBucket {
@@ -35,18 +43,64 @@ impl TokenBucket {
         let refill_time = (requests_per_minute > 0)
             .then(|| NANOS_PER_MINUTE.div_ceil(requests_per_minute.into()));
         Self {
+            requests_per_minute,
+            burst,
             created: Instant::now(),
             full_at: AtomicU64::new(0),
             refill_time,
             full_refill_time: refill_time.unwrap_or(0).saturating_mul(burst.into()),
+            excess: 0,
         }
+    }
+
+    /// Whether this bucket enforces the given limit.
+    pub fn has_limit(&self, requests_per_minute: u32, burst: u32) -> bool {
+        self.requests_per_minute == requests_per_minute && self.burst == burst
+    }
+
+    /// A bucket for a new limit that keeps the tokens used so far, so that
+    /// switching between limits never gives a fresh burst.
+    ///
+    /// A client that has used more than the new `burst` starts with an empty
+    /// bucket rather than a longer wait. The rest is kept in `excess`:
+    /// forgetting it would let a client clear its usage by switching to a small
+    /// limit and back.
+    ///
+    /// Neither limit may be 0 requests per minute.
+    pub fn with_limit(&self, requests_per_minute: u32, burst: u32) -> Self {
+        self.with_limit_at(requests_per_minute, burst, self.now())
+    }
+
+    fn with_limit_at(&self, requests_per_minute: u32, burst: u32, now: u64) -> Self {
+        let mut bucket = Self::new(requests_per_minute, burst);
+        let old_refill_time = u128::from(self.refill_time.unwrap_or(1));
+        let new_refill_time = u128::from(bucket.refill_time.unwrap_or(1));
+
+        // Always round towards more used, or each switch would give some away.
+        let full_at = self.full_at.load(Ordering::Acquire);
+        let missing = u128::from(full_at.saturating_sub(now));
+        let idle = u128::from(now.saturating_sub(full_at));
+        let used = (missing * TOKEN).div_ceil(old_refill_time)
+            + self.excess.saturating_sub(idle * TOKEN / old_refill_time);
+
+        let fits = used.min(u128::from(burst) * TOKEN);
+        let missing = (fits * new_refill_time).div_ceil(TOKEN);
+        let missing = u64::try_from(missing).unwrap_or(u64::MAX);
+        bucket.excess = used - fits;
+        bucket.created = self.created;
+        bucket.full_at = AtomicU64::new(now.saturating_add(missing));
+        bucket
+    }
+
+    fn now(&self) -> u64 {
+        self.created.elapsed().as_nanos() as u64
     }
 
     /// Attempt to consume one token.
     ///
     /// Returns `true` if the request is allowed, `false` if rate-limited.
     pub fn try_consume(&self) -> bool {
-        self.try_consume_at(self.created.elapsed().as_nanos() as u64)
+        self.try_consume_at(self.now())
     }
 
     fn try_consume_at(&self, now: u64) -> bool {
@@ -178,5 +232,86 @@ mod tests {
     fn the_largest_limits_do_not_overflow() {
         assert!(TokenBucket::new(1, u32::MAX).try_consume_at(SECOND));
         assert!(TokenBucket::new(u32::MAX, u32::MAX).try_consume_at(SECOND));
+    }
+
+    #[test]
+    fn a_changed_limit_keeps_the_tokens_used() {
+        let old = TokenBucket::new(60, 10);
+        for _ in 0..5 {
+            assert!(old.try_consume_at(0));
+        }
+        for (rpm, burst, left) in [(600, 100, 95), (1, 10, 5), (60, 6, 1), (60, 4, 0)] {
+            let new = old.with_limit_at(rpm, burst, 0);
+            assert!(new.has_limit(rpm, burst));
+            assert_eq!(drain(&new, 0), left, "{rpm} rpm, burst {burst}");
+        }
+    }
+
+    #[test]
+    fn a_changed_limit_refills_at_the_new_rate() {
+        // Raised from a very low rate, and cut from a very large burst.
+        for (old, new) in [((1, 100), (600, 100)), ((6000, 10_000), (30, 2))] {
+            let bucket = TokenBucket::new(old.0, old.1);
+            assert_eq!(drain(&bucket, 0), old.1);
+            let bucket = bucket.with_limit_at(new.0, new.1, 0);
+            assert_eq!(drain(&bucket, 0), 0);
+            let refill_time = NANOS_PER_MINUTE / u64::from(new.0);
+            assert_eq!(drain(&bucket, refill_time), 1, "{old:?} to {new:?}");
+        }
+    }
+
+    #[test]
+    fn a_small_limit_does_not_clear_usage() {
+        let bucket = TokenBucket::new(60, 100);
+        assert_eq!(drain(&bucket, 0), 100);
+        // One second refills all of the small bucket, but one token only.
+        let small = bucket.with_limit_at(60, 1, 0);
+        let bucket = small.with_limit_at(60, 100, SECOND);
+        assert_eq!(drain(&bucket, SECOND), 1);
+        // Idle time under the small limit counts towards the rest.
+        let small = bucket.with_limit_at(60, 1, SECOND);
+        let bucket = small.with_limit_at(60, 100, 11 * SECOND);
+        assert_eq!(drain(&bucket, 11 * SECOND), 10);
+    }
+
+    #[test]
+    fn switching_limits_never_beats_the_higher_one() {
+        let limits = [(60, 100), (60, 1), (7, 3), (119, 40), (1, 100)];
+        for a in limits {
+            for b in limits {
+                for step_ms in [1, 90, 1000, 7001] {
+                    let mut bucket = TokenBucket::new(a.0, a.1);
+                    let mut allowed = 0;
+                    let mut now = 0;
+                    for i in 0..2000 {
+                        now = i * step_ms * SECOND / 1000;
+                        let (rpm, burst) = if i % 2 == 0 { a } else { b };
+                        bucket = bucket.with_limit_at(rpm, burst, now);
+                        allowed += u64::from(drain(&bucket, now));
+                    }
+                    let (rpm, burst) = (a.0.max(b.0), a.1.max(b.1));
+                    let most = u64::from(burst) + now * u64::from(rpm) / NANOS_PER_MINUTE;
+                    assert!(
+                        allowed <= most,
+                        "{a:?} {b:?} {step_ms} ms: {allowed} > {most}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn changing_the_largest_limits_does_not_overflow() {
+        let empty = TokenBucket::new(u32::MAX, u32::MAX);
+        empty
+            .full_at
+            .store(empty.full_refill_time, Ordering::Release);
+        assert!(!empty.try_consume_at(0));
+        // Refilling this many tokens at 1 a minute takes longer than a u64 holds.
+        let slow = empty.with_limit_at(1, u32::MAX, 0);
+        assert_eq!(slow.full_at.load(Ordering::Acquire), u64::MAX);
+        let small = empty.with_limit_at(1, 1, 0);
+        assert!(!small.try_consume_at(0));
+        assert!(!small.with_limit_at(u32::MAX, u32::MAX, 0).try_consume_at(0));
     }
 }
