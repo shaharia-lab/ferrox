@@ -45,12 +45,16 @@ impl CpConfig {
     ///
     /// Returns an error if any required variable is missing.
     pub fn from_env() -> Result<Self, ConfigError> {
-        let database_url =
-            std::env::var("DATABASE_URL").map_err(|_| ConfigError::Missing("DATABASE_URL"))?;
-        let cp_encryption_key = std::env::var("CP_ENCRYPTION_KEY")
-            .map_err(|_| ConfigError::Missing("CP_ENCRYPTION_KEY"))?;
-        let admin_key =
-            std::env::var("CP_ADMIN_KEY").map_err(|_| ConfigError::Missing("CP_ADMIN_KEY"))?;
+        Self::from_vars(|name| std::env::var(name).ok())
+    }
+
+    /// Takes the lookup as an argument, so that tests need not change the
+    /// environment: other tests in the process read `DATABASE_URL` from it.
+    fn from_vars(var: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let required = |name| var(name).ok_or(ConfigError::Missing(name));
+        let database_url = required("DATABASE_URL")?;
+        let cp_encryption_key = required("CP_ENCRYPTION_KEY")?;
+        let admin_key = required("CP_ADMIN_KEY")?;
 
         if cp_encryption_key.len() != 64 {
             return Err(ConfigError::Invalid(
@@ -60,14 +64,10 @@ impl CpConfig {
 
         Ok(Self {
             database_url,
-            cp_issuer: std::env::var("CP_ISSUER")
-                .unwrap_or_else(|_| "https://ferrox-cp".to_string()),
+            cp_issuer: var("CP_ISSUER").unwrap_or_else(|| "https://ferrox-cp".to_string()),
             cp_encryption_key,
             admin_key,
-            port: std::env::var("CP_PORT")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(9090),
+            port: var("CP_PORT").and_then(|v| v.parse().ok()).unwrap_or(9090),
         })
     }
 }
@@ -85,93 +85,69 @@ pub enum ConfigError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
 
-    // Serialise all config tests that mutate global env vars so they do not
-    // race with each other or with DB integration tests.
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-    /// Save the current DATABASE_URL, set fake config vars, return the saved URL.
-    fn set_required(database_url: &str, key: &str, admin: &str) -> Option<String> {
-        let saved = std::env::var("DATABASE_URL").ok();
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::set_var("DATABASE_URL", database_url) };
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::set_var("CP_ENCRYPTION_KEY", key) };
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::set_var("CP_ADMIN_KEY", admin) };
-        saved
-    }
-
-    /// Remove config vars and restore DATABASE_URL to its original value so
-    /// DB integration tests that run after can still connect.
-    fn unset_required(saved_database_url: Option<String>) {
-        match saved_database_url {
-            // FIXME: Audit that the environment access only happens in single-threaded code.
-            Some(v) => unsafe { std::env::set_var("DATABASE_URL", v) },
-            // FIXME: Audit that the environment access only happens in single-threaded code.
-            None => unsafe { std::env::remove_var("DATABASE_URL") },
-        }
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::remove_var("CP_ENCRYPTION_KEY") };
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::remove_var("CP_ADMIN_KEY") };
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::remove_var("CP_ISSUER") };
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::remove_var("CP_PORT") };
+    fn load(vars: &[(&str, &str)]) -> Result<CpConfig, ConfigError> {
+        CpConfig::from_vars(|name| {
+            let (_, value) = vars.iter().find(|(n, _)| *n == name)?;
+            Some(value.to_string())
+        })
     }
 
     #[test]
-    fn from_env_succeeds_with_all_required_vars() {
-        let _lock = ENV_LOCK.lock().unwrap();
+    fn the_required_vars_are_enough() {
         let key = "a".repeat(64);
-        let saved = set_required("postgres://localhost/test", &key, "admin-secret");
-        let cfg = CpConfig::from_env().expect("should succeed");
+        let cfg = load(&[
+            ("DATABASE_URL", "postgres://localhost/test"),
+            ("CP_ENCRYPTION_KEY", &key),
+            ("CP_ADMIN_KEY", "admin-secret"),
+        ])
+        .expect("should succeed");
         assert_eq!(cfg.database_url, "postgres://localhost/test");
+        assert_eq!(cfg.cp_encryption_key, key);
+        assert_eq!(cfg.admin_key, "admin-secret");
         assert_eq!(cfg.cp_issuer, "https://ferrox-cp");
         assert_eq!(cfg.port, 9090);
-        unset_required(saved);
     }
 
     #[test]
-    fn from_env_uses_custom_issuer_and_port() {
-        let _lock = ENV_LOCK.lock().unwrap();
-        let key = "b".repeat(64);
-        let saved = set_required("postgres://localhost/test", &key, "k");
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::set_var("CP_ISSUER", "https://my-issuer") };
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::set_var("CP_PORT", "8443") };
-        let cfg = CpConfig::from_env().expect("should succeed");
+    fn issuer_and_port_can_be_set() {
+        let cfg = load(&[
+            ("DATABASE_URL", "postgres://localhost/test"),
+            ("CP_ENCRYPTION_KEY", &"b".repeat(64)),
+            ("CP_ADMIN_KEY", "k"),
+            ("CP_ISSUER", "https://my-issuer"),
+            ("CP_PORT", "8443"),
+        ])
+        .expect("should succeed");
         assert_eq!(cfg.cp_issuer, "https://my-issuer");
         assert_eq!(cfg.port, 8443);
-        unset_required(saved);
     }
 
     #[test]
-    fn from_env_fails_when_database_url_missing() {
-        let _lock = ENV_LOCK.lock().unwrap();
-        let saved = std::env::var("DATABASE_URL").ok();
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::remove_var("DATABASE_URL") };
+    fn a_missing_required_var_is_named() {
         let key = "c".repeat(64);
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::set_var("CP_ENCRYPTION_KEY", &key) };
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::set_var("CP_ADMIN_KEY", "k") };
-        let err = CpConfig::from_env().unwrap_err();
-        assert!(err.to_string().contains("DATABASE_URL"));
-        unset_required(saved);
+        let all = [
+            ("DATABASE_URL", "postgres://localhost/test"),
+            ("CP_ENCRYPTION_KEY", key.as_str()),
+            ("CP_ADMIN_KEY", "k"),
+        ];
+        for (missing, _) in all {
+            let vars: Vec<_> = all.into_iter().filter(|(n, _)| *n != missing).collect();
+            let err = load(&vars).unwrap_err();
+            assert!(err.to_string().contains(missing), "{err}");
+        }
     }
 
     #[test]
     fn debug_output_redacts_secrets() {
-        let _lock = ENV_LOCK.lock().unwrap();
         let key = "d".repeat(64);
-        let saved = set_required("postgres://user:secret@host/db", &key, "super-secret-admin");
-        let cfg = CpConfig::from_env().expect("should succeed");
-        let debug = format!("{:?}", cfg);
+        let cfg = load(&[
+            ("DATABASE_URL", "postgres://user:secret@host/db"),
+            ("CP_ENCRYPTION_KEY", &key),
+            ("CP_ADMIN_KEY", "super-secret-admin"),
+        ])
+        .expect("should succeed");
+        let debug = format!("{cfg:?}");
         assert!(
             !debug.contains("secret"),
             "debug output must not contain the raw password or admin key: {debug}"
@@ -184,15 +160,16 @@ mod tests {
             debug.contains("[redacted]"),
             "debug output should show [redacted]: {debug}"
         );
-        unset_required(saved);
     }
 
     #[test]
-    fn from_env_fails_when_encryption_key_wrong_length() {
-        let _lock = ENV_LOCK.lock().unwrap();
-        let saved = set_required("postgres://localhost/test", "tooshort", "k");
-        let err = CpConfig::from_env().unwrap_err();
+    fn an_encryption_key_of_the_wrong_length_is_refused() {
+        let err = load(&[
+            ("DATABASE_URL", "postgres://localhost/test"),
+            ("CP_ENCRYPTION_KEY", "tooshort"),
+            ("CP_ADMIN_KEY", "k"),
+        ])
+        .unwrap_err();
         assert!(err.to_string().contains("64 hex characters"));
-        unset_required(saved);
     }
 }
