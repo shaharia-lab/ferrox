@@ -170,7 +170,7 @@ Ferrox reads optional custom claims from a `ferrox` object in the JWT payload to
 }
 ```
 
-> **Check the tokens of your external issuers.** Earlier versions of this page showed flat claim names such as `"ferrox/tenant_id"`. Ferrox ignores those without a warning, so tokens built that way have no model restriction, no rate limit and no token budget. The claims must be inside one `ferrox` object. Tokens issued by ferrox-cp are not affected.
+> **Check the tokens of your external issuers.** Earlier versions of this page showed flat claim names such as `"ferrox/tenant_id"`. Ferrox ignores those and logs one warning per issuer, so tokens built that way have no model restriction, no rate limit and no token budget. The claims must be inside one `ferrox` object. Tokens issued by ferrox-cp are not affected.
 
 | Claim | Type | Default if absent |
 |---|---|---|
