@@ -35,7 +35,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 # Async utilities
-tokio = { version = "1", features = ["fs", "net", "rt", "time"] }
+tokio = { version = "1", features = ["fs", "net", "rt", "sync", "time"] }
 async-trait = "0.1"
 async-stream = "0.3"
 futures = "0.3"
