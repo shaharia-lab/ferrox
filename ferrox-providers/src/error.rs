@@ -182,6 +182,23 @@ pub fn openai_stream_error_data(e: &ProxyError) -> String {
     }
 }
 
+/// The `error.type` Anthropic's API uses for an HTTP status.
+fn anthropic_error_type(status: u16) -> &'static str {
+    match status {
+        401 => "authentication_error",
+        402 => "billing_error",
+        403 => "permission_error",
+        404 => "not_found_error",
+        409 => "conflict_error",
+        413 => "request_too_large",
+        429 => "rate_limit_error",
+        400..=499 => "invalid_request_error",
+        504 => "timeout_error",
+        529 => "overloaded_error",
+        _ => "api_error",
+    }
+}
+
 /// Maps every variant onto an Anthropic-shaped JSON error body —
 /// `{"type":"error","error":{"type":…,"message":…}}` — plus the HTTP status.
 ///
@@ -208,15 +225,14 @@ pub fn anthropic_error_body(e: &ProxyError) -> (u16, serde_json::Value) {
         }
         | ProxyError::ProviderStreamError {
             status, message, ..
-        } => (
-            http_status_or_bad_gateway(*status),
-            "api_error",
-            message.clone(),
-        ),
-        ProxyError::UpstreamTimeout(msg) => (504, "api_error", msg.clone()),
+        } => {
+            let status = http_status_or_bad_gateway(*status);
+            (status, anthropic_error_type(status), message.clone())
+        }
+        ProxyError::UpstreamTimeout(msg) => (504, "timeout_error", msg.clone()),
         ProxyError::StreamError(msg) => (500, "api_error", msg.clone()),
         ProxyError::CredentialUnavailable { .. } => (503, "api_error", e.to_string()),
-        ProxyError::HttpClientError(e) if e.is_timeout() => (504, "api_error", e.to_string()),
+        ProxyError::HttpClientError(e) if e.is_timeout() => (504, "timeout_error", e.to_string()),
         // The upstream failed, not the gateway.
         ProxyError::HttpClientError(_) | ProxyError::AwsError(_) => {
             (502, "api_error", e.to_string())
@@ -463,7 +479,11 @@ mod body_tests {
             (ProxyError::CircuitOpen("c".into()), 502, "overloaded_error"),
             (provider_error(503), 503, "api_error"),
             (provider_stream_error(), 502, "api_error"),
-            (ProxyError::UpstreamTimeout("t".into()), 504, "api_error"),
+            (
+                ProxyError::UpstreamTimeout("t".into()),
+                504,
+                "timeout_error",
+            ),
             (ProxyError::StreamError("s".into()), 500, "api_error"),
             (credential_unavailable(), 503, "api_error"),
             // The catch-all arm: everything else is a 500 api_error.
@@ -495,6 +515,31 @@ mod body_tests {
         assert_eq!(body["error"]["message"], "overloaded");
     }
 
+    /// SDK clients branch on `error.type`, so an upstream's 429 must read as a
+    /// rate limit.
+    #[test]
+    fn anthropic_shape_derives_the_type_from_the_upstream_status() {
+        for (status, want) in [
+            (400, "invalid_request_error"),
+            (401, "authentication_error"),
+            (402, "billing_error"),
+            (403, "permission_error"),
+            (404, "not_found_error"),
+            (409, "conflict_error"),
+            (413, "request_too_large"),
+            (422, "invalid_request_error"),
+            (429, "rate_limit_error"),
+            (500, "api_error"),
+            (503, "api_error"),
+            (504, "timeout_error"),
+            (529, "overloaded_error"),
+        ] {
+            let (served, body) = anthropic_error_body(&provider_error(status));
+            assert_eq!(served, status);
+            assert_eq!(body["error"]["type"], want, "{status}");
+        }
+    }
+
     #[test]
     fn anthropic_shape_omits_the_openai_code_field() {
         let (_, body) = anthropic_error_body(&ProxyError::Forbidden("k".into()));
@@ -522,13 +567,13 @@ mod body_tests {
 
     #[tokio::test]
     async fn http_client_error_has_the_same_status_on_the_anthropic_shape() {
-        for (err, want) in [
-            (http_client_error().await, 502),
-            (http_timeout_error().await, 504),
+        for (err, want, want_type) in [
+            (http_client_error().await, 502, "api_error"),
+            (http_timeout_error().await, 504, "timeout_error"),
         ] {
             let (status, body) = anthropic_error_body(&err);
             assert_eq!(status, want);
-            assert_eq!(body["error"]["type"], "api_error");
+            assert_eq!(body["error"]["type"], want_type);
         }
     }
 

@@ -477,7 +477,11 @@ fn build_system(req: &ChatCompletionRequest) -> Vec<SystemContentBlock> {
     }
     for m in &req.messages {
         if m.role == "system" {
-            let text = text_of(&m.content);
+            let text = m
+                .content
+                .as_ref()
+                .map(MessageContent::text)
+                .unwrap_or_default();
             if !text.is_empty() {
                 blocks.push(SystemContentBlock::Text(text));
                 if m.extra.contains_key(crate::types::CACHE_CONTROL) {
@@ -513,7 +517,11 @@ fn build_message_entries(
         match m.role.as_str() {
             "system" => {} // handled by build_system
             "tool" => {
-                let result = text_of(&m.content);
+                let result = m
+                    .content
+                    .as_ref()
+                    .map(MessageContent::text)
+                    .unwrap_or_default();
                 let block = ToolResultBlock::builder()
                     .tool_use_id(m.tool_call_id.clone().unwrap_or_default())
                     .content(ToolResultContentBlock::Text(result))
@@ -904,7 +912,46 @@ fn build_err(e: aws_smithy_types::error::operation::BuildError) -> ProxyError {
 
 /// An AWS SDK error as a `ProxyError` carrying the modeled Bedrock message.
 fn aws_err<E: std::error::Error + 'static>(e: E) -> ProxyError {
-    ProxyError::AwsError(error_chain(&e))
+    let message = error_chain(&e);
+    let redacted = redact_aws_identifiers(&message);
+    if redacted != message {
+        tracing::warn!(error = %message, "Bedrock stream failed");
+    }
+    ProxyError::AwsError(redacted)
+}
+
+/// `text` without the ARNs and account ids AWS puts into its messages (an IAM
+/// denial names the caller's role and account). Clients see these messages.
+fn redact_aws_identifiers(text: &str) -> String {
+    const REDACTED: &str = "[redacted]";
+    let is_arn_char = |c: char| c.is_ascii_alphanumeric() || "-_:/.*+=,@$<>".contains(c);
+
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let len = if rest.starts_with("arn:aws") {
+            let arn = rest.find(|c| !is_arn_char(c)).unwrap_or(rest.len());
+            // Punctuation after the ARN belongs to the sentence.
+            rest[..arn].trim_end_matches(['.', ',', ':']).len()
+        } else if c.is_ascii_digit() {
+            let digits = rest
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(rest.len());
+            if digits != 12 {
+                out.push_str(&rest[..digits]);
+                rest = &rest[digits..];
+                continue;
+            }
+            digits
+        } else {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        };
+        out.push_str(REDACTED);
+        rest = &rest[len..];
+    }
+    out
 }
 
 /// An error and its causes, outermost first.
@@ -961,7 +1008,10 @@ fn is_credentials_error(e: &(dyn std::error::Error + 'static)) -> bool {
 ///   a user error, stays a non-retryable [`ProxyError::AwsError`].
 ///
 /// The message is the error chain, so the modeled Bedrock message (e.g.
-/// `ThrottlingException: Too many requests`) reaches the client and the logs.
+/// `ThrottlingException: Too many requests`) reaches the client, without
+/// [the operator's AWS identifiers](redact_aws_identifiers). A failure to
+/// connect or to load credentials describes only the operator's setup, so its
+/// text is replaced. Whatever is held back is logged.
 /// It never holds the request. Errors inside a stream that has already started are not
 /// mapped here; they stay [`aws_err`].
 fn sdk_err<E>(
@@ -976,7 +1026,12 @@ where
 {
     use aws_sdk_bedrockruntime::error::SdkError;
 
-    let mut message = error_chain(&e);
+    let full = error_chain(&e);
+    let mut message = redact_aws_identifiers(&full);
+    let log_full = || tracing::warn!(provider, error = %full, "Bedrock request failed");
+    if message != full {
+        log_full();
+    }
     // What AWS support asks for. An unmodeled error already shows it.
     if let Some(id) = e.request_id().filter(|id| !message.contains(id)) {
         message = format!("{message} (request id {id})");
@@ -992,27 +1047,31 @@ where
         ));
     }
     if causes(&e).any(is_credentials_error) {
+        log_full();
         return ProxyError::CredentialUnavailable {
             provider: provider.to_string(),
-            message,
+            message: "AWS credentials could not be loaded".to_string(),
         };
     }
-    let provider_error = |status: u16| ProxyError::ProviderError {
+    let provider_error = |status: u16, message: String| ProxyError::ProviderError {
         provider: provider.to_string(),
         status,
-        message: message.clone(),
+        message,
     };
     match &e {
         SdkError::ServiceError(_) | SdkError::ResponseError(_) => {
             match e.raw_response().map_or(502, |r| r.status().as_u16()) {
                 408 => ProxyError::UpstreamTimeout(message),
-                status => provider_error(error_status(status)),
+                status => provider_error(error_status(status), message),
             }
         }
         SdkError::TimeoutError(_) => ProxyError::UpstreamTimeout(message),
         SdkError::DispatchFailure(f) if f.is_timeout() => ProxyError::UpstreamTimeout(message),
         SdkError::DispatchFailure(f) if f.is_user() => ProxyError::AwsError(message),
-        SdkError::DispatchFailure(_) => provider_error(502),
+        SdkError::DispatchFailure(_) => {
+            log_full();
+            provider_error(502, "could not connect to Bedrock".to_string())
+        }
         _ => ProxyError::AwsError(message),
     }
 }
@@ -1024,22 +1083,6 @@ fn error_status(status: u16) -> u16 {
         status
     } else {
         502
-    }
-}
-
-/// Flatten a message's content to plain text (text parts concatenated).
-fn text_of(content: &Option<MessageContent>) -> String {
-    match content {
-        Some(MessageContent::Text(t)) => t.clone(),
-        Some(MessageContent::Parts(parts)) => parts
-            .iter()
-            .filter_map(|p| match p {
-                ContentPart::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join(""),
-        None => String::new(),
     }
 }
 
