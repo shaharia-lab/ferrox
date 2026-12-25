@@ -1011,7 +1011,8 @@ data: {"type":"response.output_text.delta","delta":"Hi"}"#
         assert_eq!(upstream.seen.lock().unwrap().len(), 1);
         assert!(h.ok.seen.lock().unwrap().is_none());
 
-        // Native primary down, translate-only fallback: nothing can serve it.
+        // Native primary down, translate-only fallback: nothing else can serve
+        // it, so the client gets the primary's own error.
         let alias = "resp-native-skip-down";
         let upstream = mock_upstream(503).await;
         let routing = json!({"strategy": "failover",
@@ -1019,7 +1020,7 @@ data: {"type":"response.output_text.delta","delta":"Hi"}"#
                              "fallback": [{"provider": "ok", "model_id": "ok-v1"}]});
         let h = native_harness(alias, routing, &upstream).await;
         let (status, _, _) = post(&h.app, Some(KEY), &native_body(alias, false).to_string()).await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert!(h.ok.seen.lock().unwrap().is_none());
     }
 

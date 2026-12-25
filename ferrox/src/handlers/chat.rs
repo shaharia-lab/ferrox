@@ -310,8 +310,8 @@ where
     }
 
     // The skip reason is the answer only when no target could ever serve the
-    // request. One that could but is down (breaker open) or failed makes this
-    // a retryable 502, not a client error. Only reached with a reason when
+    // request. One that could but is down (breaker open), or several that
+    // failed, make this a retryable 502, not a client error. Only reached with a reason when
     // something was skipped, so the chat path never evaluates this.
     match skipped {
         Some(reason)
