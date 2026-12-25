@@ -3,13 +3,14 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use serde::Deserialize;
 use tracing::{error, info};
-use utoipa::ToSchema;
+use utoipa::{IntoResponses, ToSchema};
 use uuid::Uuid;
 
 use super::clients::{MAX_LIMIT, PaginationParams, api_error};
 use crate::db::error::RepoError;
 use crate::db::federated_issuer_repo::{FederatedIssuerFields, FederatedIssuerRepository};
 use crate::db::models::FederatedIssuer;
+use crate::openapi::ApiError;
 use crate::state::CpState;
 
 /// The asymmetric algorithms. With a shared-secret one, such as `HS256`, a public
@@ -108,6 +109,47 @@ impl From<UpdateFederatedIssuerRequest> for FederatedIssuerFields {
             enabled: req.enabled,
         }
     }
+}
+
+// ── Documented errors ────────────────────────────────────────────────────────
+
+/// Errors of every route here. For the OpenAPI schema only, like the next two.
+#[derive(IntoResponses)]
+#[allow(dead_code)]
+enum AdminErrors {
+    #[response(status = 401, description = "Missing or invalid admin key")]
+    Unauthorized(ApiError),
+    #[response(status = 500, description = "Database failure")]
+    Database(ApiError),
+}
+
+/// Errors of the routes that only take an id.
+#[derive(IntoResponses)]
+#[allow(dead_code)]
+enum IdErrors {
+    #[response(
+        status = 400,
+        description = "Malformed id",
+        content_type = "text/plain"
+    )]
+    Malformed(String),
+    #[response(status = 404, description = "Partner not found")]
+    NotFound(ApiError),
+}
+
+/// Errors of the routes that take a partner, except 422: the derive allows only one
+/// content type.
+#[derive(IntoResponses)]
+#[allow(dead_code)]
+enum WriteErrors {
+    #[response(status = 409, description = "The name or issuer is already registered")]
+    Conflict(ApiError),
+    #[response(
+        status = 415,
+        description = "Missing or non-JSON `Content-Type`",
+        content_type = "text/plain"
+    )]
+    ContentType(String),
 }
 
 // ── Validation ───────────────────────────────────────────────────────────────
@@ -234,11 +276,9 @@ fn repo_error(e: RepoError) -> (StatusCode, Json<serde_json::Value>) {
     responses(
         (status = 201, description = "Partner registered", body = FederatedIssuer),
         (status = 400, description = "Malformed JSON body", body = String, content_type = "text/plain"),
-        (status = 401, description = "Missing or invalid admin key", body = ApiError),
-        (status = 409, description = "The name or issuer is already registered", body = ApiError),
-        (status = 415, description = "Missing or non-JSON `Content-Type`", body = String, content_type = "text/plain"),
+        WriteErrors,
         (status = 422, description = "Request failed validation or the client does not exist (JSON), or the body has a missing, unknown or wrongly typed field (plain text)", content(("application/json" = ApiError), ("text/plain" = String))),
-        (status = 500, description = "Database failure", body = ApiError),
+        AdminErrors,
     )
 )]
 pub async fn create_federated_issuer(
@@ -266,8 +306,7 @@ pub async fn create_federated_issuer(
     responses(
         (status = 200, description = "Registered partners", body = Vec<FederatedIssuer>),
         (status = 400, description = "Malformed query string", body = String, content_type = "text/plain"),
-        (status = 401, description = "Missing or invalid admin key", body = ApiError),
-        (status = 500, description = "Database failure", body = ApiError),
+        AdminErrors,
     )
 )]
 pub async fn list_federated_issuers(
@@ -292,10 +331,8 @@ pub async fn list_federated_issuers(
     params(("id" = Uuid, Path, description = "Federated issuer id")),
     responses(
         (status = 200, description = "The partner", body = FederatedIssuer),
-        (status = 400, description = "Malformed id", body = String, content_type = "text/plain"),
-        (status = 401, description = "Missing or invalid admin key", body = ApiError),
-        (status = 404, description = "Partner not found", body = ApiError),
-        (status = 500, description = "Database failure", body = ApiError),
+        IdErrors,
+        AdminErrors,
     )
 )]
 pub async fn get_federated_issuer(
@@ -325,12 +362,10 @@ pub async fn get_federated_issuer(
     responses(
         (status = 200, description = "The updated partner", body = FederatedIssuer),
         (status = 400, description = "Malformed id or JSON body", body = String, content_type = "text/plain"),
-        (status = 401, description = "Missing or invalid admin key", body = ApiError),
         (status = 404, description = "Partner not found", body = ApiError),
-        (status = 409, description = "The name or issuer is already registered", body = ApiError),
-        (status = 415, description = "Missing or non-JSON `Content-Type`", body = String, content_type = "text/plain"),
+        WriteErrors,
         (status = 422, description = "Request failed validation or the client does not exist (JSON), or the body has an unknown or wrongly typed field (plain text)", content(("application/json" = ApiError), ("text/plain" = String))),
-        (status = 500, description = "Database failure", body = ApiError),
+        AdminErrors,
     )
 )]
 pub async fn update_federated_issuer(
@@ -359,10 +394,8 @@ pub async fn update_federated_issuer(
     params(("id" = Uuid, Path, description = "Federated issuer id")),
     responses(
         (status = 204, description = "Partner deleted"),
-        (status = 400, description = "Malformed id", body = String, content_type = "text/plain"),
-        (status = 401, description = "Missing or invalid admin key", body = ApiError),
-        (status = 404, description = "Partner not found", body = ApiError),
-        (status = 500, description = "Database failure", body = ApiError),
+        IdErrors,
+        AdminErrors,
     )
 )]
 pub async fn delete_federated_issuer(
