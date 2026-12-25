@@ -375,6 +375,8 @@ usage_database_url: "${USAGE_DATABASE_URL}"
 
 When set, the gateway writes usage records (client, model, provider, prompt/completion tokens, latency) to PostgreSQL via an async batched writer. Records are flushed every 5 seconds or every 100 records, whichever comes first.
 
+Only records of clients that exist in ferrox-cp are saved. If you use a separate database role for the gateway, it needs `INSERT` on `usage_log`, `USAGE` on its ID sequence, and `SELECT` on the `id` column of `clients`.
+
 When absent, usage recording is silently disabled with zero overhead.
 
 | Feature | Requires `usage_database_url` |
