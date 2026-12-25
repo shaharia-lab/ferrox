@@ -14,16 +14,43 @@ use crate::telemetry::metrics::{RATELIMIT_ALLOWED_TOTAL, RATELIMIT_DENIED_TOTAL}
 /// changes, its bucket takes on the new limit and keeps the usage so far. This is
 /// the default backend.
 ///
+/// Buckets that are full again are removed now and then: a new one is the same.
+///
 /// This backend is per-instance; under horizontal scaling each replica has
 /// independent counters. Use the Redis backend for distributed enforcement.
 pub struct MemoryBackend {
-    buckets: RwLock<HashMap<String, TokenBucket>>,
+    buckets: RwLock<Buckets>,
+}
+
+/// Number of buckets below which none are removed.
+const MIN_CLEANUP_SIZE: usize = 1024;
+
+struct Buckets {
+    by_key: HashMap<String, TokenBucket>,
+    /// Number of buckets at which to remove the unused ones.
+    cleanup_size: usize,
+}
+
+impl Buckets {
+    /// Remove unused buckets if there are enough buckets to make it worthwhile.
+    ///
+    /// The next cleanup waits until the number of buckets has doubled, so the
+    /// cost of a scan is spread over at least as many new keys as it visits.
+    fn clean_up(&mut self) {
+        if self.by_key.len() >= self.cleanup_size {
+            self.by_key.retain(|_, bucket| !bucket.is_unused());
+            self.cleanup_size = MIN_CLEANUP_SIZE.max(self.by_key.len() * 2);
+        }
+    }
 }
 
 impl MemoryBackend {
     pub fn new() -> Self {
         Self {
-            buckets: RwLock::new(HashMap::new()),
+            buckets: RwLock::new(Buckets {
+                by_key: HashMap::new(),
+                cleanup_size: MIN_CLEANUP_SIZE,
+            }),
         }
     }
 
@@ -36,7 +63,7 @@ impl MemoryBackend {
         }
 
         // Fast path: the bucket exists and has this limit.
-        if let Some(bucket) = self.buckets.read().unwrap().get(key)
+        if let Some(bucket) = self.buckets.read().unwrap().by_key.get(key)
             && bucket.has_limit(rpm, burst)
         {
             return bucket.try_consume();
@@ -44,8 +71,10 @@ impl MemoryBackend {
 
         // Slow path: first use of the key, or its limit has changed. Buckets are
         // only used under the lock, so no request is lost while one is replaced.
-        let mut map = self.buckets.write().unwrap();
-        let bucket = map
+        let mut buckets = self.buckets.write().unwrap();
+        buckets.clean_up();
+        let bucket = buckets
+            .by_key
             .entry(key.to_string())
             .or_insert_with(|| TokenBucket::new(rpm, burst));
         if !bucket.has_limit(rpm, burst) {
@@ -137,5 +166,32 @@ mod tests {
             assert!(backend.check_and_record("key", &zero).await.is_err());
         }
         assert!(backend.check_and_record("key", &lim).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn unused_buckets_are_removed_and_used_ones_kept() {
+        let backend = MemoryBackend::new();
+        let slow = limit(1, 1); // still empty at the end of the test
+        let fast = limit(u32::MAX, 1); // full again after 14 ns
+        assert!(backend.check_and_record("busy", &slow).await.is_ok());
+        for i in 0..10 * MIN_CLEANUP_SIZE {
+            let key = format!("user-{i}");
+            assert!(backend.check_and_record(&key, &fast).await.is_ok());
+        }
+        assert!(backend.buckets.read().unwrap().by_key.len() <= MIN_CLEANUP_SIZE);
+        assert!(backend.check_and_record("busy", &slow).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn cleanup_waits_for_twice_the_buckets_in_use() {
+        let backend = MemoryBackend::new();
+        let slow = limit(1, 1);
+        for i in 0..=MIN_CLEANUP_SIZE {
+            let key = format!("user-{i}");
+            assert!(backend.check_and_record(&key, &slow).await.is_ok());
+        }
+        let buckets = backend.buckets.read().unwrap();
+        assert_eq!(buckets.by_key.len(), MIN_CLEANUP_SIZE + 1);
+        assert_eq!(buckets.cleanup_size, MIN_CLEANUP_SIZE * 2);
     }
 }
