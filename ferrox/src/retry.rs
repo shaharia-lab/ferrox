@@ -124,7 +124,7 @@ where
                 last_error = Some(e);
 
                 if attempt + 1 < max_attempts {
-                    let backoff = backoff_duration(attempt, config).max(retry_after);
+                    let backoff = backoff_duration(attempt, config, retry_after);
                     tokio::time::sleep(backoff).await;
                 }
             }
@@ -141,8 +141,9 @@ where
 
 /// Compute the backoff duration for `attempt` (0-indexed).
 ///
-/// Formula: `min(initial_ms * 2^attempt, max_ms)` + optional jitter in `[0, initial_ms)`.
-fn backoff_duration(attempt: u32, config: &RetryConfig) -> Duration {
+/// Formula: `min(initial_ms * 2^attempt, max_ms)`, or `retry_after` when that is
+/// longer, + optional jitter in `[0, initial_ms]`.
+fn backoff_duration(attempt: u32, config: &RetryConfig, retry_after: Duration) -> Duration {
     let shift = attempt.min(20) as u64;
     let multiplier = 1u64.checked_shl(shift as u32).unwrap_or(u64::MAX);
     let base = config.initial_backoff_ms.saturating_mul(multiplier);
@@ -154,7 +155,7 @@ fn backoff_duration(attempt: u32, config: &RetryConfig) -> Duration {
         0
     };
 
-    Duration::from_millis(capped.saturating_add(jitter_ms))
+    Duration::from_millis(capped).max(retry_after) + Duration::from_millis(jitter_ms)
 }
 
 #[cfg(test)]
@@ -432,8 +433,23 @@ mod tests {
             jitter: false,
         };
         // attempt 10: 100 * 2^10 = 102400 → capped at 500
-        let d = backoff_duration(10, &cfg);
+        let d = backoff_duration(10, &cfg, Duration::ZERO);
         assert_eq!(d.as_millis(), 500);
+    }
+
+    #[test]
+    fn jitter_comes_on_top_of_retry_after() {
+        let cfg = RetryConfig {
+            max_attempts: 3,
+            initial_backoff_ms: 100,
+            max_backoff_ms: 2000,
+            jitter: true,
+        };
+        let waits: Vec<u128> = (0..200)
+            .map(|_| backoff_duration(0, &cfg, Duration::from_secs(1)).as_millis())
+            .collect();
+        assert!(waits.iter().all(|w| (1000..=1100).contains(w)), "{waits:?}");
+        assert!(waits.iter().any(|w| *w != waits[0]), "no jitter");
     }
 
     #[test]
@@ -444,9 +460,9 @@ mod tests {
             max_backoff_ms: 100_000,
             jitter: false,
         };
-        let d0 = backoff_duration(0, &cfg); // 100 * 1 = 100ms
-        let d1 = backoff_duration(1, &cfg); // 100 * 2 = 200ms
-        let d2 = backoff_duration(2, &cfg); // 100 * 4 = 400ms
+        let d0 = backoff_duration(0, &cfg, Duration::ZERO); // 100 * 1 = 100ms
+        let d1 = backoff_duration(1, &cfg, Duration::ZERO); // 100 * 2 = 200ms
+        let d2 = backoff_duration(2, &cfg, Duration::ZERO); // 100 * 4 = 400ms
         assert_eq!(d0.as_millis(), 100);
         assert_eq!(d1.as_millis(), 200);
         assert_eq!(d2.as_millis(), 400);
