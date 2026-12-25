@@ -327,6 +327,22 @@ fn map(e: SdkError<ConverseError>) -> ProxyError {
     sdk_err(PROVIDER, e)
 }
 
+/// The operation timeout of `start_timeouts`, here 2 seconds, ends with the
+/// start of the stream. Nothing is read meanwhile, so `idle_secs` stays out of it.
+#[tokio::test]
+async fn a_started_stream_may_run_longer_than_the_start_timeouts() {
+    let endpoint = silent_stream(Duration::from_millis(2500)).await;
+    let limits = serde_json::json!({"ttfb_secs": 1, "idle_secs": 1});
+    let mut stream = adapter_with(&endpoint, limits)
+        .await
+        .chat_stream(&request(), MODEL)
+        .await
+        .expect("the stream starts in time");
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    let last = stream.next().await.expect("the final chunk");
+    assert!(last.is_ok(), "{last:?}");
+}
+
 /// An override without any timeout would turn off the client's own.
 #[test]
 fn a_ttfb_of_zero_keeps_the_client_timeouts() {
