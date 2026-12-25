@@ -52,6 +52,9 @@ impl RedisBackend {
 /// that don't fit the new `burst` are kept in `excess`: they do not hold up
 /// requests, but count again under the next limit. See `TokenBucket::with_limit`.
 const TOKEN_BUCKET_LUA: &str = r#"
+-- Redis 4 refuses to write after TIME without this. Later versions don't need it.
+if redis.replicate_commands then redis.replicate_commands() end
+
 local key   = KEYS[1]
 local rpm   = tonumber(ARGV[1])
 local burst = tonumber(ARGV[2])
