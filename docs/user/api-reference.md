@@ -86,7 +86,7 @@ Optional header: `x-ferrox-classifier: skip` (see [Classifier headers](#classifi
 | `stream` | boolean | no | Enable SSE streaming (default: false) |
 | `temperature` | float | no | Sampling temperature. Dropped for [Claude 4.7+](#sampling-parameters-on-claude-models) |
 | `max_tokens` | integer | no | Max tokens to generate |
-| `top_p` | float | no | Nucleus sampling. Dropped for [Claude 4.7+](#sampling-parameters-on-claude-models), and for older Claude when `temperature` is set |
+| `top_p` | float | no | Nucleus sampling. Dropped for [Claude 4.7+](#sampling-parameters-on-claude-models), and for older Claude when `temperature` is also set (unless that is the default `1`) |
 | `stop` | string or array | no | Stop sequences |
 | `tools` | array | no | Tool definitions |
 | `tool_choice` | string or object | no | Tool selection mode |
@@ -114,8 +114,11 @@ wins over the mapping.
 Anthropic answers sampling parameters a model does not take with a 400, so Ferrox leaves them
 out, on both Anthropic and Bedrock targets. Claude 4.7 and later get neither `temperature` nor
 `top_p`. Older Claude models accept only one of the two, so `top_p` is dropped when
-`temperature` is also set. Other models get both unchanged. Dropped parameters are logged at
-debug level.
+`temperature` is also set, except that a `temperature` of `1` (the default) gives way to
+`top_p`. Other models get both unchanged. Dropped parameters are logged at debug level.
+
+This does not apply to `/anthropic/v1/messages` on a `type: anthropic` provider: that request is
+passed through unchanged, so the client gets Anthropic's `400`.
 
 ### Non-streaming response
 
@@ -395,11 +398,11 @@ Optional header: `x-ferrox-classifier: skip` (see [Classifier headers](#classifi
 | `max_tokens` | integer | yes | Max tokens to generate |
 | `system` | string | no | System prompt |
 | `stream` | boolean | no | Enable SSE streaming (default: false) |
-| `temperature` | float | no | Sampling temperature. Dropped for [Claude 4.7+](#sampling-parameters-on-claude-models) |
-| `top_p` | float | no | Nucleus sampling. Dropped for [Claude 4.7+](#sampling-parameters-on-claude-models), and for older Claude when `temperature` is set |
+| `temperature` | float | no | Sampling temperature. Sent unchanged to a `type: anthropic` provider, which rejects it for Claude 4.7+; on Bedrock [Ferrox drops it](#sampling-parameters-on-claude-models) |
+| `top_p` | float | no | Nucleus sampling. Same as `temperature` |
 | `stop_sequences` | array | no | Stop sequences |
-| `metadata` | object | no | Accepted but not forwarded |
-| `top_k` | integer | no | Accepted but not forwarded |
+| `metadata` | object | no | Sent unchanged to a `type: anthropic` provider. `metadata.user_id` goes to OpenAI-compatible providers as `user`; other providers do not get it |
+| `top_k` | integer | no | Sent unchanged to `type: anthropic` (Claude 4.7+ rejects it) and OpenAI-compatible providers; other providers do not get it |
 
 ### Non-streaming response
 

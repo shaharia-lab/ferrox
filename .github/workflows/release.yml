@@ -68,7 +68,7 @@ jobs:
       - name: Build admin UI
         run: cd ferrox-cp/ui && npm ci --ignore-scripts && npm run build
       - name: Upload ferrox binary
-        uses: taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6  # v1
+        uses: taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6  # v1.30.2
         with:
           bin: ferrox
           manifest-path: ferrox/Cargo.toml
@@ -77,7 +77,7 @@ jobs:
           checksum: sha256
           token: ${{ secrets.GITHUB_TOKEN }}
       - name: Upload ferrox-cp binary
-        uses: taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6  # v1
+        uses: taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6  # v1.30.2
         with:
           bin: ferrox-cp
           manifest-path: ferrox-cp/Cargo.toml
