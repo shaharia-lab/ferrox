@@ -17,8 +17,8 @@ server:
   # Reasoning models can be slow to start but actively stream for minutes.
   timeouts:
     connect_secs: 10      # TCP + TLS handshake to provider
-    ttfb_secs: 60         # max wait for first SSE chunk (reasoning models can be slow)
-    idle_secs: 30         # max silence between consecutive SSE chunks
+    ttfb_secs: 60
+    idle_secs: 300
 
 # ─────────────────────────────────────────
 # Telemetry
@@ -45,7 +45,7 @@ defaults:
   timeouts:
     connect_secs: 10
     ttfb_secs: 60
-    idle_secs: 30
+    idle_secs: 300
   retry:
     max_attempts: 3
     initial_backoff_ms: 100
@@ -68,7 +68,7 @@ providers:
     timeouts:
       connect_secs: 10
       ttfb_secs: 60
-      idle_secs: 30
+      idle_secs: 300
     circuit_breaker:
       failure_threshold: 3
 

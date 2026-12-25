@@ -211,8 +211,8 @@ pub(crate) async fn dispatch_stream(
 /// over in the fallback chain, without an attempt and without touching its
 /// circuit breaker (not even claiming a half-open probe). When every target
 /// is skipped, the first such reason is the error; otherwise a request no
-/// target served is a 502, or a 503 when the pool has no fallback and the
-/// gateway has no usable credential for the primary.
+/// target served is a 502, or the primary's own error when no fallback was
+/// tried (the pool has none, or all were skipped or have an open breaker).
 ///
 /// Returns `(output, provider_name, model_id)` on success.
 pub(crate) async fn dispatch<T, F, Fut>(
@@ -239,6 +239,7 @@ where
         Some(_) => None,
         None => pool.targets.iter().find_map(&skip),
     };
+    let mut primary_error = None;
     // A permit dropped unsettled gives a claimed half-open probe slot back:
     // the non-failover error below, and this future being dropped mid-attempt.
     if let Some((target, permit)) = primary {
@@ -259,13 +260,7 @@ where
                     "{}",
                     log.primary_failed
                 );
-                // With nothing to fall back to, the generic 502 below would
-                // hide that the gateway itself lacks a credential.
-                if pool.fallbacks.is_empty()
-                    && matches!(e, ProxyError::CredentialUnavailable { .. })
-                {
-                    return Err(e);
-                }
+                primary_error = Some(e);
             }
             Err(e) => return Err(e),
         }
@@ -301,14 +296,22 @@ where
             }
             Err(e) => {
                 permit.failure();
+                // More than one target failed: no single error is the answer.
+                primary_error = None;
                 tracing::warn!(provider = %provider_name, error = %e, "{}", log.fallback_failed);
             }
         }
     }
 
+    // The primary was the only target tried, so its error is the answer: the
+    // generic 502 would hide a rate limit, which SDKs back off on.
+    if let Some(e) = primary_error {
+        return Err(e);
+    }
+
     // The skip reason is the answer only when no target could ever serve the
-    // request. One that could but is down (breaker open) or failed makes this
-    // a retryable 502, not a client error. Only reached with a reason when
+    // request. One that could but is down (breaker open), or several that
+    // failed, make this a retryable 502, not a client error. Only reached with a reason when
     // something was skipped, so the chat path never evaluates this.
     match skipped {
         Some(reason)
@@ -467,6 +470,76 @@ mod tests {
             pool.targets[0].circuit_breaker.state(),
             CircuitState::Open,
             "counted as a failure"
+        );
+    }
+
+    #[tokio::test]
+    async fn without_a_fallback_the_upstream_status_and_message_are_returned() {
+        for (i, status) in [403, 429, 503].into_iter().enumerate() {
+            let (pool, config) = pool(
+                &format!("chat-no-fallback-{i}"),
+                "failover",
+                &[Reply::Status(status)],
+                &[],
+            );
+            let err = dispatch_chat(&pool, &config.defaults.retry)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&err, ProxyError::ProviderError { status: s, message, .. }
+                    if *s == status && message == "stub"),
+                "{status}: {err}"
+            );
+            assert_eq!(pool.targets[0].circuit_breaker.state(), CircuitState::Open);
+
+            // With the breaker's only probe taken, the request reaches no
+            // upstream, so there is no answer to pass on.
+            let _probe = pool.targets[0].try_acquire().expect("probe granted");
+            let err = dispatch_chat(&pool, &config.defaults.retry)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, ProxyError::ProviderError { status: 502, .. }),
+                "{status}: {err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn with_no_fallback_available_the_primary_error_is_returned() {
+        let (pool, config) = pool(
+            "chat-429-fallback-open",
+            "failover",
+            &[Reply::Status(429)],
+            &[Reply::Hang],
+        );
+        // The fallback's breaker is half-open and its only probe is taken.
+        trip(&pool.fallbacks[0], true);
+        let _probe = pool.fallbacks[0].try_acquire().expect("probe granted");
+
+        let err = dispatch_chat(&pool, &config.defaults.retry)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ProxyError::ProviderError { status: 429, .. }),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn with_a_failing_fallback_the_error_stays_generic() {
+        let (pool, config) = pool(
+            "chat-429-fallback",
+            "failover",
+            &[Reply::Status(429)],
+            &[Reply::Status(429)],
+        );
+        let err = dispatch_chat(&pool, &config.defaults.retry)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ProxyError::ProviderError { status: 502, .. }),
+            "{err}"
         );
     }
 

@@ -31,7 +31,7 @@ fn default_ttfb_secs() -> u64 {
     60
 }
 fn default_idle_secs() -> u64 {
-    30
+    300
 }
 
 impl Default for TimeoutsConfig {
