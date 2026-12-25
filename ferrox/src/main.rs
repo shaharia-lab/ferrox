@@ -107,7 +107,7 @@ async fn main() -> Result<(), anyhow::Error> {
                 config.rate_limiting.redis_key_prefix.clone(),
                 config.rate_limiting.redis_fail_open,
             )?;
-            tracing::info!(url = %url, "Rate limit backend: redis");
+            tracing::info!("Rate limit backend: redis");
             Arc::new(backend)
         }
     };

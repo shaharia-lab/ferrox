@@ -17,7 +17,7 @@ use crate::state::CpState;
 
 // ── Request / response types ─────────────────────────────────────────────────
 
-const MAX_LIMIT: i64 = 1000;
+pub(super) const MAX_LIMIT: i64 = 1000;
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateClientRequest {
@@ -666,7 +666,7 @@ fn client_to_response(c: crate::db::models::Client) -> ClientResponse {
     }
 }
 
-fn api_error(status: StatusCode, msg: &str) -> (StatusCode, Json<serde_json::Value>) {
+pub(super) fn api_error(status: StatusCode, msg: &str) -> (StatusCode, Json<serde_json::Value>) {
     (
         status,
         Json(serde_json::json!({"error": status.as_str(), "message": msg})),

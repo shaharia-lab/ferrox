@@ -86,6 +86,15 @@ TEST_REDIS_URL="redis://localhost:6379" \
   cargo test -p ferrox redis_backend -- --ignored
 ```
 
+### Usage writer test (requires PostgreSQL)
+
+Also ignored by default. It uses the control plane's migrations, and `DATABASE_URL` as in the next section:
+
+```bash
+DATABASE_URL="postgres://postgres:testpass@localhost:5433/postgres" \
+  cargo test -p ferrox usage_writer -- --ignored
+```
+
 ### Control-plane tests (requires PostgreSQL)
 
 The `ferrox-cp` integration tests use `#[sqlx::test]` which spins up isolated temporary databases. You need a running Postgres instance:

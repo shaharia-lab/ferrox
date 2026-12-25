@@ -94,6 +94,7 @@ sqlx = { version = "0.9", default-features = false, features = [
 [dev-dependencies]
 aws-lc-rs = "1"          # makes signing keys
 ferrox-jwks = { path = "../ferrox-jwks", features = ["test-util"] }
+sqlx = { version = "0.9", default-features = false, features = ["macros", "migrate"] }
 wiremock = "0.6"       # mock HTTP upstream for the classifier backend tests
 tracing-test = "0.2"   # asserts on what a test logged
 

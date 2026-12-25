@@ -59,5 +59,5 @@ fi
 cargo test --locked --workspace
 # Some tests of this crate need features that the gateway does not turn on.
 cargo test --locked -p ferrox-providers --all-features
-# These are ignored by default, because they need Redis.
-cargo test --locked -p ferrox redis_backend -- --ignored
+# These are ignored by default, because they need Redis or PostgreSQL.
+cargo test --locked -p ferrox -- --ignored redis_backend usage_writer
