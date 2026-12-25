@@ -239,7 +239,7 @@ ferrox/src/
     backend.rs        RateLimitBackend async trait
     memory.rs         MemoryBackend: lock-free per-instance token buckets (default)
     redis_backend.rs  RedisBackend: sliding-window Lua script via deadpool-redis
-    token_bucket.rs   lock-free TokenBucket (AtomicU64 milli-tokens, CAS loop)
+    token_bucket.rs   lock-free TokenBucket (GCRA: one AtomicU64, CAS loop)
 
   telemetry/
     mod.rs            init_logging (tracing-subscriber stack)
@@ -370,7 +370,7 @@ The hot path (routing, circuit breaking, memory rate limiting) is entirely lock-
 | Circuit breaker state | `AtomicU8` | CAS transitions between Closed/Open/HalfOpen |
 | Circuit breaker probe guard | `AtomicBool` | CAS allows exactly one probe at a time |
 | Failure/success counters | `AtomicU32` | Incremented with `fetch_add` |
-| Token bucket (memory backend) | `AtomicU64` | CAS loop subtracts tokens |
+| Token bucket (memory backend) | `AtomicU64` | CAS loop moves the time the bucket is full again |
 | Round-robin counter | `AtomicUsize` | Monotonically incrementing, modulo target count |
 | Weighted slot counter | `AtomicUsize` | Monotonically incrementing, modulo slot array length |
 | JWKS key cache | `tokio::sync::RwLock` | Write held briefly on TTL refresh (background task) |
