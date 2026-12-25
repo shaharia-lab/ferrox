@@ -12,6 +12,13 @@ mod claude_model;
 pub mod gemini;
 #[cfg(feature = "openai")]
 pub mod openai;
+#[cfg(any(
+    feature = "anthropic",
+    feature = "bedrock",
+    feature = "gemini",
+    feature = "openai"
+))]
+mod stream_limits;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -19,7 +26,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use async_trait::async_trait;
 use eventsource_stream::{EventStreamError, Eventsource};
-use futures::stream::{BoxStream, StreamExt};
+use futures::stream::{BoxStream, StreamExt, TryStreamExt};
 use reqwest::Response;
 use serde_json::{Map, Value};
 
@@ -194,12 +201,16 @@ pub async fn build_registry(
 
 /// Send `request` to `provider`, turning an HTTP error status into a
 /// [`ProxyError::ProviderError`] carrying the upstream's body.
+///
+/// `ttfb` limits the wait for the response to start. Pass it for a streaming
+/// request only: any other response starts once the whole answer is ready.
 #[cfg(any(feature = "gemini", feature = "openai"))]
 async fn send_checked(
     provider: &str,
     request: reqwest::RequestBuilder,
+    ttfb: Option<std::time::Duration>,
 ) -> Result<Response, ProxyError> {
-    let resp = request.send().await?;
+    let resp = stream_limits::start_within(ttfb, request.send()).await?;
 
     let status = resp.status().as_u16();
     if status >= 400 {
@@ -222,7 +233,30 @@ async fn send_checked(
 pub fn parse_sse_stream(
     response: Response,
 ) -> impl futures::Stream<Item = Result<(Option<String>, String), ProxyError>> + Send + 'static {
-    response.bytes_stream().eventsource().map(|result| {
+    parse_sse(response.bytes_stream().map_err(without_url))
+}
+
+/// [`parse_sse_stream`], ended by an error once the upstream sends nothing for
+/// `idle`. Any bytes count as activity, keep-alive comments and pings included.
+#[cfg(any(feature = "anthropic", feature = "gemini", feature = "openai"))]
+fn parse_sse_stream_within(
+    response: Response,
+    idle: Option<std::time::Duration>,
+) -> impl futures::Stream<Item = Result<(Option<String>, String), ProxyError>> + Send + 'static {
+    parse_sse(stream_limits::limit_idle(
+        response.bytes_stream().map_err(without_url),
+        idle,
+    ))
+}
+
+fn without_url(e: reqwest::Error) -> ProxyError {
+    ProxyError::StreamError(e.without_url().to_string())
+}
+
+fn parse_sse(
+    bytes: impl futures::Stream<Item = Result<bytes::Bytes, ProxyError>> + Send + 'static,
+) -> impl futures::Stream<Item = Result<(Option<String>, String), ProxyError>> + Send + 'static {
+    bytes.eventsource().map(|result| {
         result
             .map(|event| {
                 // eventsource-stream uses "message" as the default event name
@@ -236,9 +270,7 @@ pub fn parse_sse_stream(
                 (event_type, event.data)
             })
             .map_err(|e| match e {
-                EventStreamError::Transport(e) => {
-                    ProxyError::StreamError(e.without_url().to_string())
-                }
+                EventStreamError::Transport(e) => e,
                 e => ProxyError::StreamError(e.to_string()),
             })
     })

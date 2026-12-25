@@ -9,7 +9,8 @@ use serde_json::{Map, Value};
 
 use crate::config::{DefaultsConfig, ProviderConfig, ResponsesMode};
 use crate::error::ProxyError;
-use crate::providers::{ProviderAdapter, ProviderStream, parse_sse_stream, send_checked};
+use crate::providers::stream_limits::StreamLimits;
+use crate::providers::{ProviderAdapter, ProviderStream, parse_sse_stream_within, send_checked};
 use crate::responses_types::{NativeResponse, NativeResponsesEvent, NativeResponsesStream};
 use crate::types::{
     ChatCompletionChunk, ChatCompletionRequest, ChatCompletionResponse, ChatMessage,
@@ -38,6 +39,7 @@ pub struct OpenAIAdapter {
     client: Client,
     /// `responses: native` — serve `/v1/responses` from `{base_url}/responses`.
     native_responses: bool,
+    limits: StreamLimits,
 }
 
 impl OpenAIAdapter {
@@ -76,6 +78,7 @@ impl OpenAIAdapter {
             base_url,
             client,
             native_responses: cfg.responses == ResponsesMode::Native,
+            limits: timeouts.into(),
         })
     }
 
@@ -99,6 +102,7 @@ impl OpenAIAdapter {
         &self,
         url: &str,
         body: &impl Serialize,
+        ttfb: Option<Duration>,
     ) -> Result<reqwest::Response, ProxyError> {
         let request = self
             .client
@@ -106,7 +110,7 @@ impl OpenAIAdapter {
             .header("Authorization", format!("Bearer {}", self.api_key))
             .header("Content-Type", "application/json")
             .json(body);
-        send_checked(&self.name, request).await
+        send_checked(&self.name, request, ttfb).await
     }
 }
 
@@ -122,7 +126,7 @@ impl ProviderAdapter for OpenAIAdapter {
         model_id: &str,
     ) -> Result<ChatCompletionResponse, ProxyError> {
         let body = build_request_body(req, model_id, false);
-        let resp = self.post_json(&self.completions_url(), &body).await?;
+        let resp = self.post_json(&self.completions_url(), &body, None).await?;
 
         let response: ChatCompletionResponse = resp.json().await?;
         Ok(response)
@@ -134,10 +138,12 @@ impl ProviderAdapter for OpenAIAdapter {
         model_id: &str,
     ) -> Result<ProviderStream, ProxyError> {
         let body = build_request_body(req, model_id, true);
-        let resp = self.post_json(&self.completions_url(), &body).await?;
+        let resp = self
+            .post_json(&self.completions_url(), &body, self.limits.ttfb)
+            .await?;
 
         let provider_name = self.name.clone();
-        let sse_stream = parse_sse_stream(resp);
+        let sse_stream = parse_sse_stream_within(resp, self.limits.idle);
 
         let chunk_stream = async_stream::stream! {
             futures::pin_mut!(sse_stream);
@@ -186,7 +192,7 @@ impl ProviderAdapter for OpenAIAdapter {
         model_id: &str,
     ) -> Result<NativeResponse, ProxyError> {
         let body = WithModel { body, model_id };
-        let resp = self.post_json(&self.responses_url(), &body).await?;
+        let resp = self.post_json(&self.responses_url(), &body, None).await?;
         let bytes = resp.bytes().await?;
         Ok(NativeResponse::new(bytes))
     }
@@ -197,9 +203,11 @@ impl ProviderAdapter for OpenAIAdapter {
         model_id: &str,
     ) -> Result<NativeResponsesStream, ProxyError> {
         let body = WithModel { body, model_id };
-        let resp = self.post_json(&self.responses_url(), &body).await?;
+        let resp = self
+            .post_json(&self.responses_url(), &body, self.limits.ttfb)
+            .await?;
         let provider_name = self.name.clone();
-        let events = parse_sse_stream(resp).map(move |item| {
+        let events = parse_sse_stream_within(resp, self.limits.idle).map(move |item| {
             let (event, data) = item?;
             // A Responses upstream names every event (its own `error` event
             // included, and passed through verbatim), so only an unnamed frame

@@ -37,6 +37,7 @@ use crate::providers::anthropic_events::{
     make_tool_call_start_chunk,
 };
 use crate::providers::claude_model::accepted_sampling;
+use crate::providers::stream_limits::{StreamLimits, next_within};
 use crate::providers::{ProviderAdapter, ProviderStream};
 use crate::types::{
     ChatCompletionRequest, ChatCompletionResponse, ChatMessage, Choice, ContentPart, FunctionCall,
@@ -48,8 +49,7 @@ use crate::types::{
 pub struct BedrockAdapter {
     name: String,
     client: aws_sdk_bedrockruntime::Client,
-    /// How long a stream may take to start.
-    ttfb: Duration,
+    limits: StreamLimits,
 }
 
 impl BedrockAdapter {
@@ -62,7 +62,7 @@ impl BedrockAdapter {
         Ok(Self {
             name: cfg.name.clone(),
             client: runtime_client(&sdk_config, timeouts),
-            ttfb: Duration::from_secs(timeouts.ttfb_secs),
+            limits: timeouts.into(),
         })
     }
 }
@@ -233,11 +233,14 @@ impl ProviderAdapter for BedrockAdapter {
         // Bounds only the wait for the response to start, never the stream
         // itself. Not set for `chat`, whose response starts once the whole
         // answer has been generated.
-        let start_timeout = TimeoutConfig::builder().read_timeout(self.ttfb).build();
+        let mut start_timeout = TimeoutConfig::builder();
+        start_timeout.set_read_timeout(self.limits.ttfb);
+        let idle = self.limits.idle;
         let mut stream = call
             .customize()
             .config_override(
-                aws_sdk_bedrockruntime::config::Builder::new().timeout_config(start_timeout),
+                aws_sdk_bedrockruntime::config::Builder::new()
+                    .timeout_config(start_timeout.build()),
             )
             .send()
             .await
@@ -252,7 +255,14 @@ impl ProviderAdapter for BedrockAdapter {
             let mut usage: Option<Usage> = None;
 
             loop {
-                match stream.recv().await {
+                let received = match next_within(idle, stream.recv()).await {
+                    Ok(received) => received,
+                    Err(e) => {
+                        yield Err(e);
+                        return;
+                    }
+                };
+                match received {
                     Ok(Some(event)) => match event {
                         ConverseStreamOutput::ContentBlockStart(e) => {
                             let index = e.content_block_index().max(0) as u32;

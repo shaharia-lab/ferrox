@@ -17,7 +17,8 @@ use crate::error::ProxyError;
 use crate::providers::anthropic_events::AnthropicEventProcessor;
 use crate::providers::anthropic_federation::FederatedCredential;
 use crate::providers::claude_model::{ThinkingStyle, accepted_sampling, thinking_style};
-use crate::providers::{CredentialStats, ProviderAdapter, ProviderStream, parse_sse_stream};
+use crate::providers::stream_limits::{StreamLimits, start_within};
+use crate::providers::{CredentialStats, ProviderAdapter, ProviderStream, parse_sse_stream_within};
 use crate::responses_emitter::RESPONSES_THINKING_SIGNATURE;
 use crate::responses_types::RESPONSES_ANTHROPIC_THINKING_BLOCKS;
 use crate::types::{
@@ -43,6 +44,7 @@ pub struct AnthropicAdapter {
     credential: Credential,
     base_url: String,
     client: Client,
+    limits: StreamLimits,
 }
 
 impl AnthropicAdapter {
@@ -82,6 +84,7 @@ impl AnthropicAdapter {
             credential,
             base_url,
             client,
+            limits: timeouts.into(),
         })
     }
 
@@ -161,7 +164,9 @@ impl AnthropicAdapter {
         for (k, v) in &req.extra_headers {
             builder = builder.header(k.as_str(), v.as_str());
         }
-        Ok(builder.json(body).send().await?)
+        // Only a stream's response starts before the whole answer is ready.
+        let ttfb = self.limits.ttfb.filter(|_| body["stream"] == true);
+        start_within(ttfb, builder.json(body).send()).await
     }
 }
 
@@ -194,7 +199,7 @@ impl ProviderAdapter for AnthropicAdapter {
         model_id: &str,
     ) -> Result<ProviderStream, ProxyError> {
         let resp = self.send(req, model_id, true).await?;
-        let sse_stream = parse_sse_stream(resp);
+        let sse_stream = parse_sse_stream_within(resp, self.limits.idle);
         let chunk_stream = transform_stream(sse_stream, self.name.clone(), model_id.to_string());
         Ok(Box::pin(chunk_stream))
     }
@@ -220,7 +225,7 @@ impl ProviderAdapter for AnthropicAdapter {
     ) -> Result<NativeAnthropicStream, ProxyError> {
         let resp = self.send(req, model_id, true).await?;
         let events = native_stream(
-            parse_sse_stream(resp),
+            parse_sse_stream_within(resp, self.limits.idle),
             self.name.clone(),
             model_id.to_string(),
         );

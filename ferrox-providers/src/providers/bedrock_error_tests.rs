@@ -214,7 +214,7 @@ async fn configured_timeouts_reach_the_client() {
             config.operation_timeout(),
             Some(Duration::from_secs(ttfb + 3600))
         );
-        assert_eq!(adapter.ttfb, Duration::from_secs(ttfb));
+        assert_eq!(adapter.limits.ttfb, Some(Duration::from_secs(ttfb)));
     }
 }
 
@@ -252,8 +252,9 @@ async fn a_whole_answer_may_take_longer_than_ttfb() {
         .expect("a slow answer is not cut off");
 }
 
-#[tokio::test]
-async fn a_started_stream_may_run_longer_than_ttfb() {
+/// An endpoint that starts an event stream, sends no event, and closes it
+/// after `open_for`.
+async fn silent_stream(open_for: Duration) -> String {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -268,10 +269,14 @@ async fn a_started_stream_may_run_longer_than_ttfb() {
             )
             .await
             .unwrap();
-        // The stream ends, without an event, well after `ttfb_secs`.
-        tokio::time::sleep(Duration::from_millis(2500)).await;
+        tokio::time::sleep(open_for).await;
     });
+    endpoint
+}
 
+#[tokio::test]
+async fn a_started_stream_may_run_longer_than_ttfb() {
+    let endpoint = silent_stream(Duration::from_millis(2500)).await;
     let mut stream = adapter_with(&endpoint, serde_json::json!({"ttfb_secs": 1}))
         .await
         .chat_stream(&request(), MODEL)
@@ -279,6 +284,22 @@ async fn a_started_stream_may_run_longer_than_ttfb() {
         .expect("the stream starts in time");
     let last = stream.next().await.expect("the final chunk");
     assert!(last.is_ok(), "{last:?}");
+}
+
+#[tokio::test]
+async fn a_stream_that_goes_silent_is_an_upstream_timeout() {
+    let endpoint = silent_stream(Duration::from_secs(30)).await;
+    let mut stream = adapter_with(&endpoint, serde_json::json!({"idle_secs": 1}))
+        .await
+        .chat_stream(&request(), MODEL)
+        .await
+        .expect("the stream starts");
+    let first = stream.next().await.expect("the stream yields an item");
+    assert!(
+        matches!(first, Err(ProxyError::UpstreamTimeout(_))),
+        "{first:?}"
+    );
+    assert!(stream.next().await.is_none());
 }
 
 #[tokio::test]
@@ -340,7 +361,7 @@ fn adapter_from(sdk_config: &aws_config::SdkConfig) -> BedrockAdapter {
     BedrockAdapter {
         name: PROVIDER.to_string(),
         client: runtime_client(sdk_config, &TimeoutsConfig::default()),
-        ttfb: Duration::from_secs(60),
+        limits: (&TimeoutsConfig::default()).into(),
     }
 }
 
