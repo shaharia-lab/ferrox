@@ -81,9 +81,10 @@ moka = { version = "0.12", default-features = false, features = ["sync"] }  # bo
 sha2 = "0.10"  # cache key digest
 
 # Database (for usage log persistence)
-sqlx = { version = "0.8", default-features = false, features = [
+sqlx = { version = "0.9", default-features = false, features = [
     "postgres",
-    "runtime-tokio-rustls",
+    "runtime-tokio",
+    "tls-rustls-ring-webpki",
     "uuid",
     "chrono",
 ] }
