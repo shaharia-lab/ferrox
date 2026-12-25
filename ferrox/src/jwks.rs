@@ -112,6 +112,8 @@ impl JwksCache {
         }
         if last_refresh.is_none_or(|at| at.elapsed() >= self.refresh_cooldown) {
             tracing::debug!(issuer = %issuer, kid = ?kid, "Refreshing JWKS");
+            // Set before and after, as a client that disconnects ends this here.
+            *last_refresh = Some(Instant::now());
             match self.fetch_issuer(issuer_cfg).await {
                 Ok(keys) => self.store(issuer_cfg, keys).await,
                 Err(e) => {
@@ -571,6 +573,18 @@ mod tests {
             assert_eq!(issuer.fetches(), fetches);
             assert!(has_key(&cache, "key").await);
         }
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_refresh_starts_the_cooldown() {
+        let issuer = TestIssuer::start("key").await;
+        let cache = issuer.prefetched_cache(300).await;
+
+        let request = has_key(&cache, "made-up-1");
+        let cancelled = tokio::time::timeout(Duration::from_millis(25), request).await;
+        assert!(cancelled.is_err());
+        assert!(!has_key(&cache, "made-up-2").await);
+        assert_eq!(issuer.fetches(), 2);
     }
 
     #[tokio::test]
