@@ -33,6 +33,7 @@ use crate::providers::anthropic_events::{
     make_final_chunk, make_reasoning_chunk, make_text_chunk, make_tool_call_args_chunk,
     make_tool_call_start_chunk,
 };
+use crate::providers::claude_model::accepted_sampling;
 use crate::providers::{ProviderAdapter, ProviderStream};
 use crate::types::{
     ChatCompletionRequest, ChatCompletionResponse, ChatMessage, Choice, ContentPart, FunctionCall,
@@ -615,21 +616,13 @@ fn image_format(media_type: &str) -> ImageFormat {
 
 /// Build the Converse `inferenceConfig`.
 ///
-/// Some Claude models reject `temperature` and `topP` set simultaneously, so
-/// `topP` is dropped whenever a temperature is also present for a Claude model
-/// (temperature takes precedence).
+/// Sampling parameters a Claude model rejects are left out, see
+/// [`accepted_sampling`].
 fn build_inference(req: &ChatCompletionRequest, model_id: &str) -> InferenceConfiguration {
     let mut ic = InferenceConfiguration::builder();
     ic = ic.max_tokens(req.max_tokens.unwrap_or(4096) as i32);
-    if let Some(t) = req.temperature {
-        ic = ic.temperature(t);
-    }
-    let drop_top_p = req.temperature.is_some() && model_id.contains("claude");
-    if let Some(p) = req.top_p
-        && !drop_top_p
-    {
-        ic = ic.top_p(p);
-    }
+    let (temperature, top_p) = accepted_sampling(model_id, req.temperature, req.top_p);
+    ic = ic.set_temperature(temperature).set_top_p(top_p);
     if let Some(stop) = &req.stop {
         let seqs = match stop {
             StopSequences::Single(v) => vec![v.clone()],
@@ -1222,6 +1215,16 @@ mod tests {
             ic.top_p().is_none(),
             "topP dropped for claude when temp set"
         );
+    }
+
+    #[test]
+    fn claude_4_7_plus_drops_sampling_parameters() {
+        let mut r = req(vec![text_msg("user", "hi")], false, None);
+        r.temperature = Some(0.5);
+        r.top_p = Some(0.9);
+        let ic = build_inference(&r, "global.anthropic.claude-sonnet-5-5");
+        assert!(ic.temperature().is_none());
+        assert!(ic.top_p().is_none());
     }
 
     #[test]

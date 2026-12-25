@@ -6,6 +6,8 @@ pub mod anthropic_events;
 mod anthropic_federation;
 #[cfg(feature = "bedrock")]
 pub mod bedrock;
+#[cfg(any(feature = "anthropic", feature = "bedrock"))]
+mod claude_model;
 #[cfg(feature = "gemini")]
 pub mod gemini;
 #[cfg(feature = "openai")]
