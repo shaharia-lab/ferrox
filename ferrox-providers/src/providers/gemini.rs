@@ -57,6 +57,37 @@ impl GeminiAdapter {
 }
 
 impl GeminiAdapter {
+    /// POST `body` to `url` with the API key, turning an error status into a
+    /// [`ProxyError::ProviderError`].
+    async fn post(&self, url: &str, body: &GeminiRequest) -> Result<reqwest::Response, ProxyError> {
+        let resp = self
+            .client
+            .post(url)
+            .header("Content-Type", "application/json")
+            .header(API_KEY_HEADER, &self.api_key)
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| {
+                if e.is_timeout() {
+                    ProxyError::UpstreamTimeout(e.to_string())
+                } else {
+                    ProxyError::HttpClientError(e)
+                }
+            })?;
+
+        let status = resp.status().as_u16();
+        if status >= 400 {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(ProxyError::ProviderError {
+                provider: self.name.clone(),
+                status,
+                message: text,
+            });
+        }
+        Ok(resp)
+    }
+
     /// Gemini can't fetch an arbitrary image URL, so download any http(s) image
     /// parts and inline them as `data:` URLs (which `convert_message` turns into
     /// `inline_data`). A fetch failure leaves the URL untouched.
@@ -172,31 +203,7 @@ impl ProviderAdapter for GeminiAdapter {
             self.base_url, model_id
         );
 
-        let resp = self
-            .client
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .header(API_KEY_HEADER, &self.api_key)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| {
-                if e.is_timeout() {
-                    ProxyError::UpstreamTimeout(e.to_string())
-                } else {
-                    ProxyError::HttpClientError(e)
-                }
-            })?;
-
-        let status = resp.status().as_u16();
-        if status >= 400 {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(ProxyError::ProviderError {
-                provider: self.name.clone(),
-                status,
-                message: text,
-            });
-        }
+        let resp = self.post(&url, &body).await?;
 
         let gemini_resp: GeminiResponse = resp.json().await.map_err(ProxyError::HttpClientError)?;
         Ok(gemini_to_openai_response(gemini_resp, model_id))
@@ -214,31 +221,7 @@ impl ProviderAdapter for GeminiAdapter {
             self.base_url, model_id
         );
 
-        let resp = self
-            .client
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .header(API_KEY_HEADER, &self.api_key)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| {
-                if e.is_timeout() {
-                    ProxyError::UpstreamTimeout(e.to_string())
-                } else {
-                    ProxyError::HttpClientError(e)
-                }
-            })?;
-
-        let status = resp.status().as_u16();
-        if status >= 400 {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(ProxyError::ProviderError {
-                provider: self.name.clone(),
-                status,
-                message: text,
-            });
-        }
+        let resp = self.post(&url, &body).await?;
 
         let provider_name = self.name.clone();
         let model_id = model_id.to_string();
