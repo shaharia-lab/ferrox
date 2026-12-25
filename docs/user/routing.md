@@ -18,12 +18,11 @@ flowchart TD
     B -- no, all open --> G
 ```
 
-When no target could serve the request, the error the client gets depends on whether the model has a fallback chain:
+When no target could serve the request, the error the client gets depends on what was tried:
 
-- **With fallbacks:** a `502`. The error of each target is in the log.
-- **Without fallbacks:** the primary target's own error, after retries. The provider's status and message are passed on (such as `429` or `503`), a timeout is a `504`, and a missing [federated](providers.md#workload-identity-federation) or AWS credential is a `503`. A connection that could not be made is a `502`.
-
-Once the circuit breaker is open, no request reaches the provider, so the client gets a `502` in both cases until the breaker lets a probe through.
+- **Only the primary target:** its own error, after retries. This is the case when the model has no fallback, or when no fallback can take the request because its circuit breaker is open. The provider's status and message are passed on (such as `429` or `503`), a timeout is a `504`, a connection that could not be made is a `502`, and a missing [federated](providers.md#workload-identity-federation) or AWS credential is a `503`.
+- **The primary and at least one fallback:** a generic `502`. The error of each target is in the log.
+- **No target at all,** because every circuit breaker is open: a generic `502`.
 
 ## Classified aliases
 

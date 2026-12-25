@@ -192,10 +192,10 @@ All errors use OpenAI error format:
 | 429 | `budget_exceeded` | Client's token budget exhausted |
 | 500 | `stream_error` | Upstream streaming failure |
 | 502 | `circuit_open` | Circuit breaker open; all targets unavailable |
-| *provider's status* | `provider_error` | The provider returned an error that is not failed over (most `4xx`), or any error when the model has no fallback, such as `429` or `503` |
+| *provider's status* | `provider_error` | The provider returned an error that is not failed over (most `4xx`), or any error when [no fallback was tried](routing.md), such as `429` or `503` |
 | 502 | `provider_error` | No target or fallback could serve the request |
-| 503 | `credential_unavailable` | Ferrox could not obtain a [federated token](providers.md#workload-identity-federation) or AWS credentials for the provider, and the model has no fallback. Once the circuit breaker opens, requests get a `502` instead |
-| 504 | `upstream_timeout` | Provider did not respond in time, and the model has no fallback |
+| 503 | `credential_unavailable` | Ferrox could not obtain a [federated token](providers.md#workload-identity-federation) or AWS credentials for the provider, and no fallback was tried. Once the circuit breaker opens, requests get a `502` instead |
+| 504 | `upstream_timeout` | Provider did not respond in time, and no fallback was tried |
 
 ---
 

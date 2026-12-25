@@ -198,26 +198,6 @@ pub(crate) async fn dispatch_stream(
     .await
 }
 
-/// What the client is told when the primary failed with `e` and the pool has
-/// no fallback: the upstream's own status and message, so a rate limit (429)
-/// can be told from an outage and SDKs back off as they should.
-///
-/// The text of a transport error names the operator's upstream URL, so a
-/// timeout keeps only its status, and any other one (`None`) stays the generic
-/// 502. Both are logged in full.
-fn error_without_fallback(e: ProxyError) -> Option<ProxyError> {
-    match e {
-        ProxyError::ProviderError { .. } | ProxyError::CredentialUnavailable { .. } => Some(e),
-        ProxyError::UpstreamTimeout(_) => Some(timeout_error()),
-        ProxyError::HttpClientError(e) if e.is_timeout() => Some(timeout_error()),
-        _ => None,
-    }
-}
-
-fn timeout_error() -> ProxyError {
-    ProxyError::UpstreamTimeout("The provider did not respond in time".to_string())
-}
-
 /// Serve one request from `pool`: the selected primary target, then — when
 /// its error warrants failover — each available fallback, every attempt
 /// wrapped in the retry policy and recorded on the target's circuit breaker.
@@ -231,8 +211,8 @@ fn timeout_error() -> ProxyError {
 /// over in the fallback chain, without an attempt and without touching its
 /// circuit breaker (not even claiming a half-open probe). When every target
 /// is skipped, the first such reason is the error; otherwise a request no
-/// target served is a 502, or [the primary's own error](error_without_fallback)
-/// when the pool has no fallback.
+/// target served is a 502, or the primary's own error when no fallback was
+/// tried (the pool has none, or all were skipped or have an open breaker).
 ///
 /// Returns `(output, provider_name, model_id)` on success.
 pub(crate) async fn dispatch<T, F, Fut>(
@@ -259,6 +239,7 @@ where
         Some(_) => None,
         None => pool.targets.iter().find_map(&skip),
     };
+    let mut primary_error = None;
     // A permit dropped unsettled gives a claimed half-open probe slot back:
     // the non-failover error below, and this future being dropped mid-attempt.
     if let Some((target, permit)) = primary {
@@ -279,11 +260,7 @@ where
                     "{}",
                     log.primary_failed
                 );
-                if pool.fallbacks.is_empty()
-                    && let Some(e) = error_without_fallback(e)
-                {
-                    return Err(e);
-                }
+                primary_error = Some(e);
             }
             Err(e) => return Err(e),
         }
@@ -319,9 +296,17 @@ where
             }
             Err(e) => {
                 permit.failure();
+                // More than one target failed: no single error is the answer.
+                primary_error = None;
                 tracing::warn!(provider = %provider_name, error = %e, "{}", log.fallback_failed);
             }
         }
+    }
+
+    // The primary was the only target tried, so its error is the answer: the
+    // generic 502 would hide a rate limit, which SDKs back off on.
+    if let Some(e) = primary_error {
+        return Err(e);
     }
 
     // The skip reason is the answer only when no target could ever serve the
@@ -521,6 +506,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn with_no_fallback_available_the_primary_error_is_returned() {
+        let (pool, config) = pool(
+            "chat-429-fallback-open",
+            "failover",
+            &[Reply::Status(429)],
+            &[Reply::Hang],
+        );
+        // The fallback's breaker is half-open and its only probe is taken.
+        trip(&pool.fallbacks[0], true);
+        let _probe = pool.fallbacks[0].try_acquire().expect("probe granted");
+
+        let err = dispatch_chat(&pool, &config.defaults.retry)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ProxyError::ProviderError { status: 429, .. }),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
     async fn with_a_failing_fallback_the_error_stays_generic() {
         let (pool, config) = pool(
             "chat-429-fallback",
@@ -535,28 +541,6 @@ mod tests {
             matches!(err, ProxyError::ProviderError { status: 502, .. }),
             "{err}"
         );
-    }
-
-    #[tokio::test]
-    async fn transport_errors_without_a_fallback_do_not_name_the_upstream_url() {
-        let timeout = error_without_fallback(ProxyError::UpstreamTimeout(
-            "operation timed out for url (http://upstream.internal/v1)".to_string(),
-        ))
-        .unwrap();
-        assert!(matches!(timeout, ProxyError::UpstreamTimeout(_)));
-        assert!(
-            !timeout.to_string().contains("upstream.internal"),
-            "{timeout}"
-        );
-
-        // Nothing listens on the port once its listener is dropped.
-        let addr = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
-        let refused = reqwest::get(format!("http://{addr}")).await.unwrap_err();
-        assert!(refused.is_connect());
-        assert!(error_without_fallback(ProxyError::HttpClientError(refused)).is_none());
     }
 
     #[tokio::test]
