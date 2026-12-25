@@ -81,6 +81,30 @@ impl Client {
     }
 }
 
+/// A partner whose own JWTs can be exchanged for a Ferrox token.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow, ToSchema)]
+pub struct FederatedIssuer {
+    pub id: Uuid,
+    /// Label for people.
+    pub name: String,
+    /// The `iss` of the partner's tokens, matched exactly.
+    pub issuer: String,
+    /// Where the partner publishes its public keys.
+    pub jwks_uri: String,
+    /// The `aud` that the partner's tokens must have.
+    pub audience: String,
+    /// Signature algorithms accepted from the partner.
+    pub algorithms: Vec<String>,
+    /// The `sub` values that may exchange a token: exact values, or a prefix that
+    /// ends in `*`. `*` alone allows every subject of the issuer.
+    pub allowed_subjects: Vec<String>,
+    /// The client whose limits and budget apply.
+    pub client_id: Uuid,
+    pub enabled: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
 /// An RSA signing keypair used to issue JWTs.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct SigningKey {
@@ -103,8 +127,9 @@ pub struct AuditEntry {
     pub id: i64,
     pub client_id: Option<Uuid>,
     /// Event type: `token_issued`, `client_created`, `client_revoked`,
-    /// `client_reactivated`, `key_rotated`, `budget_exceeded`, or any other
-    /// recorded string.
+    /// `client_reactivated`, `key_rotated`, `budget_exceeded`,
+    /// `federated_issuer_created`, `federated_issuer_updated`,
+    /// `federated_issuer_deleted`, or any other recorded string.
     #[schema(value_type = String, example = "token_issued")]
     pub event: AuditEvent,
     /// Free-form, event-specific JSON details.
@@ -123,6 +148,9 @@ pub enum AuditEvent {
     ClientReactivated,
     KeyRotated,
     BudgetExceeded,
+    FederatedIssuerCreated,
+    FederatedIssuerUpdated,
+    FederatedIssuerDeleted,
     #[serde(untagged)]
     Other(String),
 }
@@ -136,6 +164,9 @@ impl AuditEvent {
             Self::ClientReactivated => "client_reactivated",
             Self::KeyRotated => "key_rotated",
             Self::BudgetExceeded => "budget_exceeded",
+            Self::FederatedIssuerCreated => "federated_issuer_created",
+            Self::FederatedIssuerUpdated => "federated_issuer_updated",
+            Self::FederatedIssuerDeleted => "federated_issuer_deleted",
             Self::Other(s) => s.as_str(),
         }
     }
@@ -153,6 +184,9 @@ impl<'r> sqlx::Decode<'r, sqlx::Postgres> for AuditEvent {
             "client_reactivated" => Self::ClientReactivated,
             "key_rotated" => Self::KeyRotated,
             "budget_exceeded" => Self::BudgetExceeded,
+            "federated_issuer_created" => Self::FederatedIssuerCreated,
+            "federated_issuer_updated" => Self::FederatedIssuerUpdated,
+            "federated_issuer_deleted" => Self::FederatedIssuerDeleted,
             other => Self::Other(other.to_string()),
         })
     }

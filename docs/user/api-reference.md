@@ -772,3 +772,45 @@ Returns the updated client object. `budget_period` must be `"daily"` or `"monthl
 Re-activate a revoked client and reset its budget period. Returns `204 No Content`.
 
 A client that was revoked for exceeding its token budget (`revoked_for_budget` is `true`) becomes active again by itself once it is within its budget. Use this to bring it back earlier, or for a client that was revoked by hand. A new budget period starts now. The client needs a new token to use it: tokens issued before still belong to the old period.
+
+### /api/federated-issuers
+
+Register partners that sign their own JWTs. Each partner is linked to an existing client, whose limits and budget apply. Registering a partner has no effect on requests yet: exchanging a partner's token for a Ferrox token is not available so far.
+
+| Request | Description |
+|---------|-------------|
+| `POST /api/federated-issuers` | Register a partner. Returns `201` |
+| `GET /api/federated-issuers` | List partners by name (`limit`, `offset`) |
+| `GET /api/federated-issuers/:id` | Get one partner |
+| `PATCH /api/federated-issuers/:id` | Change the given fields, for example `{"enabled": false}` |
+| `DELETE /api/federated-issuers/:id` | Delete a partner. Its client is not changed. Returns `204` |
+
+| Field | Required | Description |
+|-------|----------|-------------|
+| `name` | yes | Label for people. Unique |
+| `issuer` | yes | The `iss` of the partner's tokens, matched exactly. Unique, and not the control plane's own issuer |
+| `jwks_uri` | yes | Where the partner publishes its public keys. Must be `https`, except for localhost |
+| `audience` | yes | The `aud` that the partner's tokens must have |
+| `algorithms` | yes | Accepted signature algorithms: `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384` or `EdDSA` |
+| `allowed_subjects` | yes | The `sub` values to accept: exact values, or a prefix that ends in `*` |
+| `client_id` | yes | The client whose limits and budget apply |
+| `enabled` | no | Default `true` |
+
+```bash
+curl -X POST http://localhost:9090/api/federated-issuers \
+  -H "Authorization: Bearer $CP_ADMIN_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "Partner",
+    "issuer": "https://partner.example.com",
+    "jwks_uri": "https://partner.example.com/.well-known/jwks.json",
+    "audience": "ferrox",
+    "algorithms": ["RS256"],
+    "allowed_subjects": ["team:ferrox:*"],
+    "client_id": "<client id>"
+  }'
+```
+
+Be careful with `allowed_subjects` when the issuer is shared by many organisations, such as a public identity provider or a CI service: `"*"` then accepts everyone who can get a token there. End a prefix with a separator, as in `team:ferrox:*`, because `team:ferrox*` also matches `team:ferrox-other`.
+
+A request that is not valid returns `422` with the reason. A name or issuer that is already registered returns `409`. Every change is recorded in the audit log.

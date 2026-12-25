@@ -888,6 +888,461 @@
         ]
       }
     },
+    "/api/federated-issuers": {
+      "get": {
+        "tags": [
+          "Federated issuers"
+        ],
+        "summary": "`GET /api/federated-issuers`",
+        "description": "List the registered partners by name.",
+        "operationId": "list_federated_issuers",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size; larger values are capped at 1000.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "default": 50
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Number of records to skip.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Registered partners",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FederatedIssuer"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed query string",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Database failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "admin_auth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Federated issuers"
+        ],
+        "summary": "`POST /api/federated-issuers`",
+        "description": "Register a partner whose tokens can be exchanged for a Ferrox token.",
+        "operationId": "create_federated_issuer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateFederatedIssuerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Partner registered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FederatedIssuer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON body",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The name or issuer is already registered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Missing or non-JSON `Content-Type`",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request failed validation or the client does not exist (JSON), or the body has a missing, unknown or wrongly typed field (plain text)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Database failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "admin_auth": []
+          }
+        ]
+      }
+    },
+    "/api/federated-issuers/{id}": {
+      "get": {
+        "tags": [
+          "Federated issuers"
+        ],
+        "summary": "`GET /api/federated-issuers/:id`",
+        "description": "Get one partner.",
+        "operationId": "get_federated_issuer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Federated issuer id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The partner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FederatedIssuer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed id",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Partner not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Database failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "admin_auth": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "Federated issuers"
+        ],
+        "summary": "`DELETE /api/federated-issuers/:id`",
+        "description": "Delete a partner. Its client is not changed, and tokens that were already issued\nstay valid until they expire.",
+        "operationId": "delete_federated_issuer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Federated issuer id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Partner deleted"
+          },
+          "400": {
+            "description": "Malformed id",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Partner not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Database failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "admin_auth": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "Federated issuers"
+        ],
+        "summary": "`PATCH /api/federated-issuers/:id`",
+        "description": "Change a partner, or enable or disable it. Tokens that were already issued stay\nvalid until they expire.",
+        "operationId": "update_federated_issuer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Federated issuer id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateFederatedIssuerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The updated partner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FederatedIssuer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed id or JSON body",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Partner not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The name or issuer is already registered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Missing or non-JSON `Content-Type`",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request failed validation or the client does not exist (JSON), or the body has an unknown or wrongly typed field (plain text)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Database failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "admin_auth": []
+          }
+        ]
+      }
+    },
     "/api/signing-keys": {
       "get": {
         "tags": [
@@ -1117,7 +1572,7 @@
           },
           "event": {
             "type": "string",
-            "description": "Event type: `token_issued`, `client_created`, `client_revoked`,\n`client_reactivated`, `key_rotated`, `budget_exceeded`, or any other\nrecorded string.",
+            "description": "Event type: `token_issued`, `client_created`, `client_revoked`,\n`client_reactivated`, `key_rotated`, `budget_exceeded`,\n`federated_issuer_created`, `federated_issuer_updated`,\n`federated_issuer_deleted`, or any other recorded string.",
             "example": "token_issued"
           },
           "id": {
@@ -1332,6 +1787,138 @@
           }
         }
       },
+      "CreateFederatedIssuerRequest": {
+        "type": "object",
+        "description": "Unknown fields are refused in both requests: a misspelled `enabled` would\notherwise leave a partner enabled without an error.",
+        "required": [
+          "name",
+          "issuer",
+          "jwks_uri",
+          "audience",
+          "algorithms",
+          "allowed_subjects",
+          "client_id"
+        ],
+        "properties": {
+          "algorithms": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Accepted signature algorithms: `RS256`, `RS384`, `RS512`, `PS256`, `PS384`,\n`PS512`, `ES256`, `ES384` or `EdDSA`.",
+            "minItems": 1
+          },
+          "allowed_subjects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The `sub` values that may exchange a token: exact values, or a prefix that\nends in `*`. `*` alone allows every subject of the issuer.",
+            "minItems": 1
+          },
+          "audience": {
+            "type": "string",
+            "description": "The `aud` that the partner's tokens must have.",
+            "minLength": 1
+          },
+          "client_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The client whose limits and budget apply."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether tokens can be exchanged.",
+            "default": true
+          },
+          "issuer": {
+            "type": "string",
+            "description": "The `iss` of the partner's tokens, matched exactly. Unique.",
+            "example": "https://partner.example.com",
+            "minLength": 1
+          },
+          "jwks_uri": {
+            "type": "string",
+            "description": "Where the partner publishes its public keys. Must be `https`, except for\nlocalhost.",
+            "example": "https://partner.example.com/.well-known/jwks.json"
+          },
+          "name": {
+            "type": "string",
+            "description": "Unique label for people.",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "FederatedIssuer": {
+        "type": "object",
+        "description": "A partner whose own JWTs can be exchanged for a Ferrox token.",
+        "required": [
+          "id",
+          "name",
+          "issuer",
+          "jwks_uri",
+          "audience",
+          "algorithms",
+          "allowed_subjects",
+          "client_id",
+          "enabled",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "algorithms": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Signature algorithms accepted from the partner."
+          },
+          "allowed_subjects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The `sub` values that may exchange a token: exact values, or a prefix that\nends in `*`. `*` alone allows every subject of the issuer."
+          },
+          "audience": {
+            "type": "string",
+            "description": "The `aud` that the partner's tokens must have."
+          },
+          "client_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The client whose limits and budget apply."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "issuer": {
+            "type": "string",
+            "description": "The `iss` of the partner's tokens, matched exactly."
+          },
+          "jwks_uri": {
+            "type": "string",
+            "description": "Where the partner publishes its public keys."
+          },
+          "name": {
+            "type": "string",
+            "description": "Label for people."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "HealthResponse": {
         "type": "object",
         "required": [
@@ -1465,6 +2052,58 @@
           }
         }
       },
+      "UpdateFederatedIssuerRequest": {
+        "type": "object",
+        "description": "Fields that are missing or `null` stay as they are.",
+        "properties": {
+          "algorithms": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "nullable": true
+          },
+          "allowed_subjects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Replaces the whole list.",
+            "minItems": 1,
+            "nullable": true
+          },
+          "audience": {
+            "type": "string",
+            "nullable": true,
+            "minLength": 1
+          },
+          "client_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "enabled": {
+            "type": "boolean",
+            "nullable": true
+          },
+          "issuer": {
+            "type": "string",
+            "nullable": true,
+            "minLength": 1
+          },
+          "jwks_uri": {
+            "type": "string",
+            "nullable": true
+          },
+          "name": {
+            "type": "string",
+            "nullable": true,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
       "UsageDetailRecord": {
         "type": "object",
         "required": [
@@ -1578,6 +2217,10 @@
     {
       "name": "Signing keys",
       "description": "JWT signing-key listing and rotation (admin key)"
+    },
+    {
+      "name": "Federated issuers",
+      "description": "Partners that exchange their own tokens (admin key)"
     },
     {
       "name": "Audit",

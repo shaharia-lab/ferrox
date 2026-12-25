@@ -1,6 +1,7 @@
 pub mod audit_repo;
 pub mod client_repo;
 pub mod error;
+pub mod federated_issuer_repo;
 pub mod models;
 pub mod signing_key_repo;
 pub mod usage_repo;
