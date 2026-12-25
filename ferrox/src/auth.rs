@@ -222,6 +222,10 @@ async fn validate_jwt(token: &str, state: &AppState) -> Result<AuthOutcome, Prox
         .await
         .ok_or_else(|| ProxyError::Unauthorized("Invalid token".to_string()))?;
 
+    if !issuer_cfg.allows_algorithm(alg) {
+        return Err(ProxyError::Unauthorized("Invalid token".to_string()));
+    }
+
     // 4. Full JWT validation (signature + expiry + issuer + optional audience)
     let mut validation = jsonwebtoken::Validation::new(alg);
     validation.set_issuer(&[&iss]);
@@ -758,6 +762,9 @@ mod tests {
                     issuer: issuer.to_string(),
                     jwks_uri: format!("{}/jwks.json", issuer),
                     audience: audience.map(str::to_string),
+                    algorithms: None,
+                    trust_claims: None,
+                    policy: None,
                 }],
                 jwks_cache_ttl_secs: 300,
                 rate_limiting: RateLimitingConfig::default(),
@@ -804,6 +811,16 @@ mod tests {
                 SECRET,
                 KID,
             );
+            let err = validate_jwt(&token, &state).await.unwrap_err();
+            assert!(matches!(err, ProxyError::Unauthorized(_)));
+        }
+
+        #[tokio::test]
+        async fn algorithm_that_is_not_allowed_returns_unauthorized() {
+            let mut config = config_with_issuer(ISSUER, None);
+            config.trusted_issuers[0].algorithms = Some(vec![jsonwebtoken::Algorithm::RS256]);
+            let state = build_state(config).await;
+            let token = make_jwt(valid_claims(), SECRET, KID);
             let err = validate_jwt(&token, &state).await.unwrap_err();
             assert!(matches!(err, ProxyError::Unauthorized(_)));
         }

@@ -1,4 +1,5 @@
 use anyhow::{Context, bail};
+use jsonwebtoken::Algorithm;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
@@ -433,6 +434,59 @@ pub struct TrustedIssuerConfig {
     pub jwks_uri: String,
     #[serde(default)]
     pub audience: Option<String>,
+    /// Allowed signature algorithms. Without them, the issuer's keys decide.
+    #[serde(default)]
+    pub algorithms: Option<Vec<Algorithm>>,
+    /// Whether the limits in the issuer's tokens are used as they are. If not,
+    /// `policy` applies. Not set means `true`, with a warning at startup.
+    #[serde(default)]
+    pub trust_claims: Option<bool>,
+    #[serde(default)]
+    pub policy: Option<IssuerPolicyConfig>,
+}
+
+impl TrustedIssuerConfig {
+    pub fn allows_algorithm(&self, algorithm: Algorithm) -> bool {
+        match &self.algorithms {
+            Some(allowed) => allowed.contains(&algorithm),
+            None => self.trust_claims != Some(false) || !is_shared_secret(algorithm),
+        }
+    }
+}
+
+fn is_shared_secret(algorithm: Algorithm) -> bool {
+    matches!(
+        algorithm,
+        Algorithm::HS256 | Algorithm::HS384 | Algorithm::HS512
+    )
+}
+
+/// The limits of an issuer whose own claims are not trusted. The `default_*`
+/// values apply when a token has no such claim, the `max_*` values when it asks
+/// for more. An unknown field is an error, since a misspelled limit would
+/// otherwise be left out without a word.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IssuerPolicyConfig {
+    pub allowed_models: Vec<String>,
+    pub default_rate_limit: RateLimitConfig,
+    /// Same as `default_rate_limit` if not set.
+    #[serde(default)]
+    pub max_rate_limit: Option<RateLimitConfig>,
+    #[serde(default)]
+    pub default_token_budget: Option<i64>,
+    /// Same as `default_token_budget` if not set.
+    #[serde(default)]
+    pub max_token_budget: Option<i64>,
+    #[serde(default)]
+    pub budget_period: Option<BudgetPeriodName>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BudgetPeriodName {
+    Daily,
+    Monthly,
 }
 
 // ── Top-level config ─────────────────────────────────────────────────────────
@@ -617,6 +671,8 @@ pub(crate) fn validate(config: &Config) -> Result<(), anyhow::Error> {
     validate_native_responses(config)?;
     validate_aws_auth(config)?;
     validate_federation(config)?;
+    validate_trusted_issuers(config)?;
+    reject_unenforced_policies(config)?;
     Ok(())
 }
 
@@ -632,6 +688,95 @@ fn unique_names<'a>(
         }
     }
     Ok(seen)
+}
+
+fn validate_trusted_issuers(config: &Config) -> Result<(), anyhow::Error> {
+    unique_names(
+        config.trusted_issuers.iter().map(|i| i.issuer.as_str()),
+        "trusted issuer",
+    )?;
+    let has_redis = config.rate_limiting.backend == RateLimitBackendType::Redis;
+    for issuer in &config.trusted_issuers {
+        validate_trusted_issuer(issuer, has_redis)
+            .with_context(|| format!("Trusted issuer '{}'", issuer.issuer))?;
+    }
+    Ok(())
+}
+
+fn validate_trusted_issuer(
+    issuer: &TrustedIssuerConfig,
+    has_redis: bool,
+) -> Result<(), anyhow::Error> {
+    if let Some(algorithms) = &issuer.algorithms {
+        if algorithms.is_empty() {
+            bail!("algorithms must not be empty");
+        }
+        if algorithms.iter().copied().any(is_shared_secret) {
+            bail!("algorithms must not contain HS256, HS384 or HS512");
+        }
+    }
+    match (issuer.trust_claims, &issuer.policy) {
+        (Some(false), Some(policy)) => {
+            if issuer.audience.as_deref().is_none_or(str::is_empty) {
+                bail!("audience is required when trust_claims is false");
+            }
+            validate_issuer_policy(policy, has_redis)
+        }
+        (Some(false), None) => bail!("policy is required when trust_claims is false"),
+        (_, Some(_)) => bail!("policy has no effect unless trust_claims is false"),
+        (_, None) => Ok(()),
+    }
+}
+
+fn validate_issuer_policy(
+    policy: &IssuerPolicyConfig,
+    has_redis: bool,
+) -> Result<(), anyhow::Error> {
+    if policy.allowed_models.is_empty() {
+        bail!("policy.allowed_models must not be empty");
+    }
+    let default = &policy.default_rate_limit;
+    if let Some(max) = &policy.max_rate_limit
+        && (max.requests_per_minute < default.requests_per_minute || max.burst < default.burst)
+    {
+        bail!("policy.max_rate_limit must not be below default_rate_limit");
+    }
+
+    let Some(budget) = policy.default_token_budget else {
+        if policy.max_token_budget.is_some() || policy.budget_period.is_some() {
+            bail!("policy.default_token_budget is required to set a budget");
+        }
+        return Ok(());
+    };
+    if budget < 0 {
+        bail!("policy.default_token_budget must not be negative");
+    }
+    if policy.max_token_budget.is_some_and(|max| max < budget) {
+        bail!("policy.max_token_budget must not be below default_token_budget");
+    }
+    if policy.budget_period.is_none() {
+        bail!("policy.budget_period is required with a budget");
+    }
+    if !has_redis {
+        bail!("policy.default_token_budget needs rate_limiting.backend 'redis' to be enforced");
+    }
+    Ok(())
+}
+
+/// The gateway doesn't apply issuer policies yet. Starting with one would leave
+/// the issuer without the limits that its operator expects.
+fn reject_unenforced_policies(config: &Config) -> Result<(), anyhow::Error> {
+    if let Some(issuer) = config
+        .trusted_issuers
+        .iter()
+        .find(|i| i.trust_claims == Some(false))
+    {
+        bail!(
+            "Trusted issuer '{}': trust_claims: false is not supported yet",
+            issuer.issuer
+        );
+    }
+    Ok(())
 }
 
 fn validate_rate_limiting(config: &Config) -> Result<(), anyhow::Error> {
@@ -1475,5 +1620,188 @@ models:
             ..AwsAuthConfig::default()
         });
         assert!(validate(&config).is_ok());
+    }
+
+    // ── trusted_issuers validation ────────────────────────────────────────────
+
+    /// A valid issuer with a policy, after the fields in `changes` are set, or
+    /// removed if they are null.
+    fn issuer_with(changes: serde_json::Value) -> Result<TrustedIssuerConfig, serde_json::Error> {
+        fn merge(target: &mut serde_json::Value, changes: serde_json::Value) {
+            match changes {
+                serde_json::Value::Object(changes) if target.is_object() => {
+                    for (key, value) in changes {
+                        merge(&mut target[key], value);
+                    }
+                }
+                changes => *target = changes,
+            }
+        }
+        let mut issuer = serde_json::json!({
+            "issuer": "https://partner.example.com",
+            "jwks_uri": "https://partner.example.com/jwks.json",
+            "audience": "ferrox",
+            "trust_claims": false,
+            "policy": {
+                "allowed_models": ["fast"],
+                "default_rate_limit": {"requests_per_minute": 60, "burst": 10},
+                "max_rate_limit": {"requests_per_minute": 600, "burst": 60},
+                "default_token_budget": 1000,
+                "max_token_budget": 5000,
+                "budget_period": "monthly",
+            },
+        });
+        merge(&mut issuer, changes);
+        serde_json::from_value(issuer)
+    }
+
+    fn check_issuer(changes: serde_json::Value) -> Result<(), String> {
+        let issuer = issuer_with(changes).map_err(|e| e.to_string())?;
+        validate_trusted_issuer(&issuer, true).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn issuer_settings_that_are_valid() {
+        use serde_json::{Value::Null, json};
+        for changes in [
+            json!({}),
+            json!({"algorithms": ["RS256", "ES256", "EdDSA"]}),
+            json!({"policy": {"max_rate_limit": Null, "max_token_budget": Null}}),
+            json!({"policy": {"default_token_budget": Null, "max_token_budget": Null, "budget_period": Null}}),
+            json!({"trust_claims": true, "policy": Null}),
+            json!({"trust_claims": Null, "policy": Null, "audience": Null}),
+        ] {
+            assert_eq!(check_issuer(changes.clone()), Ok(()), "{changes}");
+        }
+    }
+
+    #[test]
+    fn issuer_settings_that_are_rejected() {
+        use serde_json::{Value::Null, json};
+        for (changes, error) in [
+            (json!({"audience": Null}), "audience is required"),
+            (json!({"audience": ""}), "audience is required"),
+            (json!({"policy": Null}), "policy is required"),
+            (json!({"trust_claims": true}), "policy has no effect"),
+            (json!({"trust_claims": Null}), "policy has no effect"),
+            (json!({"algorithms": []}), "algorithms must not be empty"),
+            (
+                json!({"algorithms": ["RS256", "HS256"]}),
+                "algorithms must not contain HS256",
+            ),
+            (json!({"algorithms": ["none"]}), "unknown variant `none`"),
+            (
+                json!({"policy": {"allowed_models": []}}),
+                "policy.allowed_models",
+            ),
+            (
+                json!({"policy": {"allowed_models": Null}}),
+                "invalid type: null",
+            ),
+            (
+                json!({"policy": {"default_rate_limit": Null}}),
+                "invalid type: null",
+            ),
+            (
+                json!({"policy": {"max_rate_limit": {"requests_per_minute": 59}}}),
+                "policy.max_rate_limit",
+            ),
+            (
+                json!({"policy": {"max_rate_limit": {"burst": 9}}}),
+                "policy.max_rate_limit",
+            ),
+            (
+                json!({"policy": {"default_token_budget": Null}}),
+                "policy.default_token_budget is required",
+            ),
+            (
+                json!({"policy": {"default_token_budget": -1}}),
+                "must not be negative",
+            ),
+            (
+                json!({"policy": {"max_token_budget": 999}}),
+                "policy.max_token_budget",
+            ),
+            (
+                json!({"policy": {"budget_period": Null}}),
+                "policy.budget_period",
+            ),
+            (
+                json!({"policy": {"budget_period": "weekly"}}),
+                "unknown variant `weekly`",
+            ),
+            (
+                json!({"policy": {"max_rate_limt": 1}}),
+                "unknown field `max_rate_limt`",
+            ),
+        ] {
+            let result = check_issuer(changes.clone());
+            assert!(
+                result.as_ref().is_err_and(|e| e.contains(error)),
+                "{changes}: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_issuer_budget_needs_redis() {
+        let mut config = minimal_config("openai", "gpt-4");
+        config.trusted_issuers = vec![issuer_with(serde_json::json!({})).unwrap()];
+        let err = format!("{:#}", validate_trusted_issuers(&config).unwrap_err());
+        assert!(err.contains("https://partner.example.com"), "{err}");
+        assert!(err.contains("redis"), "{err}");
+
+        config.rate_limiting.backend = RateLimitBackendType::Redis;
+        assert!(validate_trusted_issuers(&config).is_ok());
+    }
+
+    #[test]
+    fn validate_rejects_a_repeated_issuer() {
+        let mut config = minimal_config("openai", "gpt-4");
+        let issuer =
+            issuer_with(serde_json::json!({"trust_claims": true, "policy": null})).unwrap();
+        config.trusted_issuers = vec![issuer.clone()];
+        assert!(validate(&config).is_ok());
+
+        config.trusted_issuers.push(issuer);
+        let err = validate(&config).unwrap_err().to_string();
+        assert!(err.contains("Duplicate trusted issuer"), "{err}");
+    }
+
+    #[test]
+    fn validate_rejects_policies_until_they_are_enforced() {
+        let mut config = minimal_config("openai", "gpt-4");
+        config.rate_limiting.backend = RateLimitBackendType::Redis;
+        config.rate_limiting.redis_url = Some("redis://localhost:6379".to_string());
+        config.trusted_issuers = vec![issuer_with(serde_json::json!({})).unwrap()];
+        let err = validate(&config).unwrap_err().to_string();
+        assert!(err.contains("not supported yet"), "{err}");
+    }
+
+    #[test]
+    fn algorithms_allowed_for_an_issuer() {
+        use serde_json::json;
+        for (changes, rs256, ps256, hs256) in [
+            (json!({"trust_claims": true}), true, true, true),
+            (json!({"trust_claims": null}), true, true, true),
+            (json!({"trust_claims": false}), true, true, false),
+            (
+                json!({"trust_claims": true, "algorithms": ["RS256"]}),
+                true,
+                false,
+                false,
+            ),
+            (
+                json!({"trust_claims": false, "algorithms": ["RS256"]}),
+                true,
+                false,
+                false,
+            ),
+        ] {
+            let issuer = issuer_with(changes.clone()).unwrap();
+            let allowed = [Algorithm::RS256, Algorithm::PS256, Algorithm::HS256]
+                .map(|algorithm| issuer.allows_algorithm(algorithm));
+            assert_eq!(allowed, [rs256, ps256, hs256], "{changes}");
+        }
     }
 }

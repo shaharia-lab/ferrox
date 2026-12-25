@@ -118,6 +118,16 @@ async fn main() -> Result<(), anyhow::Error> {
         http_client,
     ));
     jwks_cache.prefetch_all().await;
+    for issuer in &config.trusted_issuers {
+        if issuer.trust_claims.is_none() {
+            tracing::warn!(
+                issuer = %issuer.issuer,
+                "Trusted issuer has no `trust_claims` setting. The limits in its tokens are used \
+                 as they are, and a missing limit means unlimited. Set `trust_claims: true` if \
+                 that is intended, as for ferrox-cp"
+            );
+        }
+    }
     if !config.trusted_issuers.is_empty() {
         jwks_cache.clone().spawn_refresh_task();
         tracing::info!(

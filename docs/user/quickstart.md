@@ -242,6 +242,7 @@ trusted_issuers:
   - issuer: "${CP_ISSUER:-http://localhost:9090}"
     jwks_uri: "${CP_JWKS_URI:-http://localhost:9090/.well-known/jwks.json}"
     audience: "ferrox"
+    trust_claims: true
 ```
 
 > **Local vs Docker Compose:** when running from source, `CP_JWKS_URI` defaults to
