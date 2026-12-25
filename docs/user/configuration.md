@@ -346,7 +346,7 @@ trusted_issuers:
 
 Clients pass a JWT as the Bearer token. Ferrox reads the following custom claims from the token payload:
 
-> **Check the tokens of your external issuers.** Earlier versions of this page showed flat claim names such as `"ferrox/tenant_id"`. Ferrox ignores those without a warning, so tokens built that way have no model restriction, no rate limit and no token budget. The claims must be inside one `ferrox` object. Tokens issued by ferrox-cp are not affected.
+> **Check the tokens of your external issuers.** Earlier versions of this page showed flat claim names such as `"ferrox/tenant_id"`. Ferrox ignores those and logs one warning per issuer, so tokens built that way have no model restriction, no rate limit and no token budget. The claims must be inside one `ferrox` object. Tokens issued by ferrox-cp are not affected.
 
 | Claim | Type | Description |
 |---|---|---|

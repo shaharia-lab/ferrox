@@ -1,3 +1,6 @@
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Mutex, PoisonError};
+
 use axum::{
     extract::{Request, State},
     http::Method,
@@ -6,6 +9,7 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
@@ -28,6 +32,9 @@ struct FerroxJwtClaims {
     sub: String,
     #[serde(default)]
     ferrox: Option<FerroxCustomClaims>,
+    /// The names of the claims that are not used.
+    #[serde(flatten)]
+    other: HashMap<String, IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -229,6 +236,7 @@ async fn validate_jwt(token: &str, state: &AppState) -> Result<AuthOutcome, Prox
 
     // 5. Extract ferrox claims
     let claims = token_data.claims;
+    warn_about_flat_claims(&claims, &iss);
     let ferrox = claims.ferrox.as_ref();
 
     let key_name = ferrox
@@ -275,6 +283,25 @@ async fn validate_jwt(token: &str, state: &AppState) -> Result<AuthOutcome, Prox
         token_budget,
         budget_period,
     })
+}
+
+/// The docs once showed flat claims, such as `ferrox/rate_limit`, which are not
+/// read. A token built that way has no limits, so tell the operator, once for
+/// each issuer.
+fn warn_about_flat_claims(claims: &FerroxJwtClaims, issuer: &str) {
+    static WARNED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+    if !claims.other.keys().any(|name| name.starts_with("ferrox/")) {
+        return;
+    }
+    let mut warned = WARNED.lock().unwrap_or_else(PoisonError::into_inner);
+    if warned.insert(issuer.to_string()) {
+        tracing::warn!(
+            issuer,
+            "JWT claims that start with `ferrox/` are ignored, and so are the limits in them. \
+             Put them in one `ferrox` object. This is logged once per issuer"
+        );
+    }
 }
 
 // ── Token extraction ──────────────────────────────────────────────────────────
@@ -431,6 +458,29 @@ mod tests {
         assert_eq!(rate_limit.burst, 20);
         assert_eq!(ferrox.token_budget, Some(500_000));
         assert_eq!(ferrox.budget_period.as_deref(), Some("monthly"));
+    }
+
+    #[test]
+    #[tracing_test::traced_test]
+    fn flat_claims_give_one_warning_per_issuer() {
+        let flat = r#"{"sub": "a", "exp": 1, "ferrox/tenant_id": "secret-value"}"#;
+        let nested = r#"{"sub": "a", "exp": 1, "ferrox": {"tenant_id": "a"}, "ferrox-x": 1}"#;
+        for (issuer, claims) in [
+            ("https://flat.test", flat),
+            ("https://flat.test", flat),
+            ("https://also-flat.test", flat),
+            ("https://nested.test", nested),
+        ] {
+            warn_about_flat_claims(&serde_json::from_str(claims).unwrap(), issuer);
+        }
+        logs_assert(|lines| {
+            let warnings: Vec<_> = lines.iter().filter(|l| l.contains("WARN")).collect();
+            let ok = warnings.len() == 2
+                && warnings[0].contains("https://flat.test")
+                && warnings[1].contains("https://also-flat.test");
+            ok.then_some(()).ok_or_else(|| format!("{warnings:?}"))
+        });
+        assert!(!logs_contain("secret-value"));
     }
 
     #[test]
