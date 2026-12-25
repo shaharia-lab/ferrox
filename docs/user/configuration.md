@@ -309,7 +309,9 @@ rate_limiting:
 
 ### Redis algorithm
 
-The Redis backend uses a sliding-window counter (sorted set + Lua script, one atomic round-trip per request). This avoids the 2× burst allowed at window boundaries by fixed-window approaches.
+The Redis backend uses the same token bucket as the memory backend, shared by all replicas: up to `burst` requests at once, refilled at `requests_per_minute`. It is one Lua script call per request, and needs Redis 4 or later.
+
+> **Changed behaviour:** earlier versions ignored `burst` with the Redis backend and allowed `requests_per_minute` requests at once. Check that `burst` is high enough for your clients before you upgrade.
 
 ### Fail-open behaviour
 

@@ -73,6 +73,17 @@ cargo test -p ferrox config::tests
 cargo test -p ferrox -- --nocapture
 ```
 
+### Redis rate limiter tests (requires Redis)
+
+These are ignored by default:
+
+```bash
+docker run --name ferrox-test-redis -p 6379:6379 -d redis:7-alpine
+
+TEST_REDIS_URL="redis://localhost:6379" \
+  cargo test -p ferrox redis_backend -- --ignored
+```
+
 ### Control-plane tests (requires PostgreSQL)
 
 The `ferrox-cp` integration tests use `#[sqlx::test]` which spins up isolated temporary databases. You need a running Postgres instance:

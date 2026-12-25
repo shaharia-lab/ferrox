@@ -67,7 +67,7 @@ When the bucket is empty, the request is rejected immediately with `429 Too Many
 
 The `burst` value sets the bucket capacity. A fully-charged bucket allows `burst` requests instantly before the sustained limit applies.
 
-With the default in-memory backend, a changed limit applies from the first request that carries it, for example in a client's new JWT. Requests already made still count, so a change does not give a fresh burst.
+A changed limit applies from the first request that carries it, for example in a client's new JWT. Requests already made still count, so a change does not give a fresh burst.
 
 JWTs with the same `tenant_id` share one bucket, so give them the same limit. Otherwise a busy client with the larger limit can cause almost every request of the other to be rejected.
 

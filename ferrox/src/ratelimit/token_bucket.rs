@@ -71,7 +71,7 @@ impl TokenBucket {
         self.with_limit_at(requests_per_minute, burst, self.now())
     }
 
-    fn with_limit_at(&self, requests_per_minute: u32, burst: u32, now: u64) -> Self {
+    pub(super) fn with_limit_at(&self, requests_per_minute: u32, burst: u32, now: u64) -> Self {
         let mut bucket = Self::new(requests_per_minute, burst);
         let old_refill_time = u128::from(self.refill_time.unwrap_or(1));
         let new_refill_time = u128::from(bucket.refill_time.unwrap_or(1));
@@ -103,7 +103,7 @@ impl TokenBucket {
         self.try_consume_at(self.now())
     }
 
-    fn try_consume_at(&self, now: u64) -> bool {
+    pub(super) fn try_consume_at(&self, now: u64) -> bool {
         let Some(refill_time) = self.refill_time else {
             return false;
         };
