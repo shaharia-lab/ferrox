@@ -15,7 +15,7 @@ export default function Login({ onLogin }: Readonly<{ onLogin: () => void }>) {
       setError('Admin key is required')
       return
     }
-    // Verify before persisting — avoids a stale invalid key in localStorage.
+    // Verify before persisting — avoids storing an invalid key.
     try {
       const res = await fetch('/api/clients?limit=1', {
         headers: { Authorization: `Bearer ${key.trim()}` },
