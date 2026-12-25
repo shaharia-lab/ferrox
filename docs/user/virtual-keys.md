@@ -63,7 +63,7 @@ rate_limit:
   burst: 20                  # max instantaneous burst
 ```
 
-When the bucket is empty, the request is rejected immediately with `429 Too Many Requests`.
+When the bucket is empty, the request is rejected immediately with `429 Too Many Requests`. The `Retry-After` header says how many seconds to wait.
 
 The `burst` value sets the bucket capacity. A fully-charged bucket allows `burst` requests instantly before the sustained limit applies.
 
@@ -186,7 +186,8 @@ Ferrox reads optional custom claims from a `ferrox` object in the JWT payload to
 
 With a Redis-backed budget, each inference request (`POST /v1/chat/completions`,
 `/v1/responses`, `/anthropic/v1/messages`) reserves 4096 tokens before it runs.
-The request is rejected with `429` if that reservation would exceed the budget.
+The request is rejected with `429` if that reservation would exceed the budget,
+with a `Retry-After` header that says when the budget resets.
 Once a response comes back with usage, the reservation is replaced by the actual
 token count. A request that fails before a provider answers is refunded in full.
 That covers a rejected body, a disallowed model, an unknown alias, every target

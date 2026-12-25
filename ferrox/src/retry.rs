@@ -25,12 +25,12 @@ pub fn is_retryable(e: &ProxyError) -> bool {
         ProxyError::Forbidden(_) => false,
         ProxyError::InvalidRequest { .. } => false,
         ProxyError::ModelNotFound(_) => false,
-        ProxyError::RateLimited(_) => false,
+        ProxyError::RateLimited { .. } => false,
         ProxyError::ConfigError(_) => false,
         ProxyError::SerializationError(_) => false,
         ProxyError::AwsError(_) => false,
         ProxyError::CredentialUnavailable { .. } => false,
-        ProxyError::BudgetExceeded(_) => false,
+        ProxyError::BudgetExceeded { .. } => false,
     }
 }
 
@@ -404,7 +404,10 @@ mod tests {
 
     #[test]
     fn rate_limited_not_retryable() {
-        assert!(!is_retryable(&ProxyError::RateLimited("r".into())));
+        assert!(!is_retryable(&ProxyError::RateLimited {
+            message: "r".into(),
+            retry_after: None
+        }));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::RwLock;
+use std::time::Duration;
 
 use async_trait::async_trait;
 
@@ -54,12 +55,12 @@ impl MemoryBackend {
         }
     }
 
-    fn try_consume(&self, key: &str, limit: &RateLimitConfig) -> bool {
+    fn try_consume(&self, key: &str, limit: &RateLimitConfig) -> Result<(), Option<Duration>> {
         let (rpm, burst) = (limit.requests_per_minute, limit.burst);
         // A zero limit allows nothing. The key's bucket is left as it is, so
         // that its usage still counts for a token with another limit.
         if rpm == 0 || burst == 0 {
-            return false;
+            return Err(None);
         }
 
         // Fast path: the bucket exists and has this limit.
@@ -86,14 +87,18 @@ impl MemoryBackend {
 
 #[async_trait]
 impl RateLimitBackend for MemoryBackend {
-    async fn check_and_record(&self, key: &str, limit: &RateLimitConfig) -> Result<(), ()> {
-        if self.try_consume(key, limit) {
-            RATELIMIT_ALLOWED_TOTAL.with_label_values(&["memory"]).inc();
-            Ok(())
-        } else {
-            RATELIMIT_DENIED_TOTAL.with_label_values(&["memory"]).inc();
-            Err(())
-        }
+    async fn check_and_record(
+        &self,
+        key: &str,
+        limit: &RateLimitConfig,
+    ) -> Result<(), Option<Duration>> {
+        let result = self.try_consume(key, limit);
+        let total = match result {
+            Ok(()) => &RATELIMIT_ALLOWED_TOTAL,
+            Err(_) => &RATELIMIT_DENIED_TOTAL,
+        };
+        total.with_label_values(&["memory"]).inc();
+        result
     }
 }
 

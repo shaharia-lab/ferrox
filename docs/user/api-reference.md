@@ -203,6 +203,8 @@ All errors use OpenAI error format:
 
 When a provider's own error is returned and it had a `Retry-After` header, the response has one too, in seconds. This applies to `/v1/chat/completions`, `/v1/responses` and `/anthropic/v1/messages`.
 
+Ferrox's own `rate_limited` and `budget_exceeded` responses have a `Retry-After` header too, on every endpoint that needs a key. It is the time until the next request is allowed, or until the budget resets. The header is missing when waiting would not help, for example with a limit of `0`, or when the time is unknown because Redis is unavailable.
+
 ---
 
 ## POST /v1/responses

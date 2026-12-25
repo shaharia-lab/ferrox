@@ -233,7 +233,7 @@ pub fn responses_usage(usage: &Usage) -> ResponseUsage {
 /// members are used.
 fn error_code(e: &ProxyError) -> &'static str {
     match e {
-        ProxyError::RateLimited(_) | ProxyError::BudgetExceeded(_) => "rate_limit_exceeded",
+        ProxyError::RateLimited { .. } | ProxyError::BudgetExceeded { .. } => "rate_limit_exceeded",
         ProxyError::InvalidRequest { .. } => "invalid_prompt",
         _ => "server_error",
     }
@@ -1500,9 +1500,10 @@ mod tests {
 
     #[test]
     fn golden_error_before_any_event() {
-        let frames = run(vec![Step::Error(ProxyError::RateLimited(
-            "slow down".into(),
-        ))]);
+        let frames = run(vec![Step::Error(ProxyError::RateLimited {
+            message: "slow down".into(),
+            retry_after: None,
+        })]);
         assert_golden("error_before_start", &frames);
     }
 

@@ -96,16 +96,15 @@ pub async fn auth_middleware(
     ) {
         let estimate = crate::budget_enforcer::DEFAULT_RESERVE_TOKENS;
         let client_id = client_id.to_string();
-        if state
+        if let Err(retry_after) = state
             .budget_enforcer
             .reserve_tokens(&client_id, period, budget, estimate)
             .await
-            .is_err()
         {
-            return Err(ProxyError::BudgetExceeded(format!(
-                "Token budget exceeded for '{}'",
-                outcome.key_name
-            )));
+            return Err(ProxyError::BudgetExceeded {
+                message: format!("Token budget exceeded for '{}'", outcome.key_name),
+                retry_after,
+            });
         }
         reservation = Some(BudgetReservation::new(
             state.budget_enforcer.clone(),
@@ -149,20 +148,19 @@ async fn validate_static_key(token: &str, state: &AppState) -> Result<AuthOutcom
         .ok_or_else(|| ProxyError::Unauthorized("Invalid API key".to_string()))?;
 
     if let Some(rl) = &key_config.rate_limit
-        && state
+        && let Err(retry_after) = state
             .rate_limit_backend
             .check_and_record(&key_config.name, rl)
             .await
-            .is_err()
     {
         RATE_LIMITED_TOTAL
             .with_label_values(&[&key_config.name])
             .inc();
         tracing::warn!(key_name = %key_config.name, "Rate limit exceeded");
-        return Err(ProxyError::RateLimited(format!(
-            "Rate limit exceeded for key '{}'",
-            key_config.name
-        )));
+        return Err(ProxyError::RateLimited {
+            message: format!("Rate limit exceeded for key '{}'", key_config.name),
+            retry_after,
+        });
     }
 
     Ok(AuthOutcome {
@@ -246,17 +244,17 @@ async fn validate_jwt(token: &str, state: &AppState) -> Result<AuthOutcome, Prox
             requests_per_minute: rl.requests_per_minute,
             burst: rl.burst,
         };
-        if state
+        if let Err(retry_after) = state
             .rate_limit_backend
             .check_and_record(&key_name, &rl_config)
             .await
-            .is_err()
         {
             RATE_LIMITED_TOTAL.with_label_values(&[&key_name]).inc();
             tracing::warn!(key_name = %key_name, "JWT rate limit exceeded");
-            return Err(ProxyError::RateLimited(format!(
-                "Rate limit exceeded for '{key_name}'"
-            )));
+            return Err(ProxyError::RateLimited {
+                message: format!("Rate limit exceeded for '{key_name}'"),
+                retry_after,
+            });
         }
     }
 
@@ -631,7 +629,9 @@ mod tests {
             let state = build_state(config_with_key("sk-real", Some(60)));
             let _ = validate_static_key("sk-real", &state).await.unwrap(); // first: ok
             let err = validate_static_key("sk-real", &state).await.unwrap_err();
-            assert!(matches!(err, ProxyError::RateLimited(_)));
+            // 60 requests per minute: the next token is at most a second away.
+            assert!(matches!(err, ProxyError::RateLimited { .. }));
+            assert_eq!(ferrox_providers::error::retry_after_secs(&err), Some(1));
         }
     }
 
@@ -840,7 +840,9 @@ mod tests {
             assert!(validate_jwt(&make_token(), &state).await.is_ok());
             // Second request: bucket exhausted (burst = 1)
             let err = validate_jwt(&make_token(), &state).await.unwrap_err();
-            assert!(matches!(err, ProxyError::RateLimited(_)));
+            // 60 requests per minute: the next token is at most a second away.
+            assert!(matches!(err, ProxyError::RateLimited { .. }));
+            assert_eq!(ferrox_providers::error::retry_after_secs(&err), Some(1));
         }
 
         #[tokio::test]

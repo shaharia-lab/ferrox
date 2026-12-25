@@ -2684,7 +2684,10 @@ mod tests {
         async fn mid_stream_error_emits_anthropic_error_event() {
             let chunks: Vec<Result<ChatCompletionChunk, ProxyError>> = vec![
                 Ok(make_chunk(Some("hi"), None)),
-                Err(ProxyError::RateLimited("slow down".to_string())),
+                Err(ProxyError::RateLimited {
+                    message: "slow down".to_string(),
+                    retry_after: None,
+                }),
             ];
             let inner: ProviderStream = Box::pin(futures::stream::iter(chunks));
             let events: Vec<_> =
@@ -2732,7 +2735,10 @@ mod tests {
         async fn mid_stream_error_body_matches_the_non_streaming_body() {
             let cases = vec![
                 ProxyError::Unauthorized("bad key".to_string()),
-                ProxyError::RateLimited("slow down".to_string()),
+                ProxyError::RateLimited {
+                    message: "slow down".to_string(),
+                    retry_after: None,
+                },
                 ProxyError::CircuitOpen("open".to_string()),
                 ProxyError::UpstreamTimeout("timed out".to_string()),
                 ProxyError::StreamError("broken".to_string()),
