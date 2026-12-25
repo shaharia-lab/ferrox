@@ -160,13 +160,7 @@ impl AnthropicAdapter {
         for (k, v) in &req.extra_headers {
             builder = builder.header(k.as_str(), v.as_str());
         }
-        builder.json(body).send().await.map_err(|e| {
-            if e.is_timeout() {
-                ProxyError::UpstreamTimeout(e.to_string())
-            } else {
-                ProxyError::HttpClientError(e)
-            }
-        })
+        Ok(builder.json(body).send().await?)
     }
 }
 
@@ -189,8 +183,7 @@ impl ProviderAdapter for AnthropicAdapter {
         model_id: &str,
     ) -> Result<ChatCompletionResponse, ProxyError> {
         let resp = self.send(req, model_id, false).await?;
-        let anthropic_resp: AnthropicResponse =
-            resp.json().await.map_err(ProxyError::HttpClientError)?;
+        let anthropic_resp: AnthropicResponse = resp.json().await?;
         Ok(anthropic_to_openai_response(anthropic_resp, model_id))
     }
 
@@ -215,8 +208,7 @@ impl ProviderAdapter for AnthropicAdapter {
         model_id: &str,
     ) -> Result<NativeAnthropicResponse, ProxyError> {
         let resp = self.send(req, model_id, false).await?;
-        let body: serde_json::Map<String, Value> =
-            resp.json().await.map_err(ProxyError::HttpClientError)?;
+        let body: serde_json::Map<String, Value> = resp.json().await?;
         Ok(native_response(body))
     }
 

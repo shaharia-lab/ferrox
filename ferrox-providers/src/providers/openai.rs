@@ -124,8 +124,7 @@ impl ProviderAdapter for OpenAIAdapter {
         let body = build_request_body(req, model_id, false);
         let resp = self.post_json(&self.completions_url(), &body).await?;
 
-        let response: ChatCompletionResponse =
-            resp.json().await.map_err(ProxyError::HttpClientError)?;
+        let response: ChatCompletionResponse = resp.json().await?;
         Ok(response)
     }
 
@@ -188,7 +187,7 @@ impl ProviderAdapter for OpenAIAdapter {
     ) -> Result<NativeResponse, ProxyError> {
         let body = WithModel { body, model_id };
         let resp = self.post_json(&self.responses_url(), &body).await?;
-        let bytes = resp.bytes().await.map_err(ProxyError::HttpClientError)?;
+        let bytes = resp.bytes().await?;
         Ok(NativeResponse::new(bytes))
     }
 

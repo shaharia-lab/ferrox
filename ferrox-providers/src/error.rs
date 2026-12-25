@@ -70,8 +70,9 @@ pub enum ProxyError {
     #[error("Serialization error: {0}")]
     SerializationError(#[from] serde_json::Error),
 
+    /// Build it with `From<reqwest::Error>`, which keeps the upstream URL out.
     #[error("HTTP client error: {0}")]
-    HttpClientError(#[from] reqwest::Error),
+    HttpClientError(#[source] reqwest::Error),
 
     #[error("AWS error: {0}")]
     AwsError(String),
@@ -81,6 +82,19 @@ pub enum ProxyError {
     /// a 401.
     #[error("No usable credential for provider {provider}: {message}")]
     CredentialUnavailable { provider: String, message: String },
+}
+
+/// A reqwest error prints the request URL, and the text of a `ProxyError` is
+/// served to clients, so the operator's upstream address is removed here.
+impl From<reqwest::Error> for ProxyError {
+    fn from(e: reqwest::Error) -> Self {
+        let e = e.without_url();
+        if e.is_timeout() {
+            Self::UpstreamTimeout("the provider did not respond in time".to_string())
+        } else {
+            Self::HttpClientError(e)
+        }
+    }
 }
 
 /// `StatusCode::from_u16` accepts 100..=999; anything else is not a valid HTTP
@@ -202,6 +216,11 @@ pub fn anthropic_error_body(e: &ProxyError) -> (u16, serde_json::Value) {
         ProxyError::UpstreamTimeout(msg) => (504, "api_error", msg.clone()),
         ProxyError::StreamError(msg) => (500, "api_error", msg.clone()),
         ProxyError::CredentialUnavailable { .. } => (503, "api_error", e.to_string()),
+        ProxyError::HttpClientError(e) if e.is_timeout() => (504, "api_error", e.to_string()),
+        // The upstream failed, not the gateway.
+        ProxyError::HttpClientError(_) | ProxyError::AwsError(_) => {
+            (502, "api_error", e.to_string())
+        }
         other => (500, "api_error", other.to_string()),
     };
 
@@ -450,7 +469,7 @@ mod body_tests {
             // The catch-all arm: everything else is a 500 api_error.
             (ProxyError::ConfigError("c".into()), 500, "api_error"),
             (serde_error(), 500, "api_error"),
-            (ProxyError::AwsError("a".into()), 500, "api_error"),
+            (ProxyError::AwsError("a".into()), 502, "api_error"),
         ];
 
         assert_eq!(
@@ -502,14 +521,39 @@ mod body_tests {
     }
 
     #[tokio::test]
-    async fn http_client_error_is_a_500_api_error_on_the_anthropic_shape() {
-        // Both branches fall through the catch-all here. This asymmetry with the
-        // OpenAI shape above is pre-existing behavior, preserved deliberately:
-        // #149 keeps every status and `error.type` string exactly as it was.
-        for err in [http_client_error().await, http_timeout_error().await] {
+    async fn http_client_error_has_the_same_status_on_the_anthropic_shape() {
+        for (err, want) in [
+            (http_client_error().await, 502),
+            (http_timeout_error().await, 504),
+        ] {
             let (status, body) = anthropic_error_body(&err);
-            assert_eq!(status, 500);
+            assert_eq!(status, want);
             assert_eq!(body["error"]["type"], "api_error");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_converted_reqwest_error_does_not_name_the_upstream() {
+        for (err, timeout) in [
+            (http_client_error().await, false),
+            (http_timeout_error().await, true),
+        ] {
+            let ProxyError::HttpClientError(raw) = err else {
+                unreachable!()
+            };
+            assert!(raw.to_string().contains("127.0.0.1"), "{raw}");
+            let converted = ProxyError::from(raw);
+            assert_eq!(
+                matches!(converted, ProxyError::UpstreamTimeout(_)),
+                timeout,
+                "{converted:?}"
+            );
+            for body in [
+                openai_error_body(&converted).1,
+                anthropic_error_body(&converted).1,
+            ] {
+                assert!(!body.to_string().contains("127.0.0.1"), "{body}");
+            }
         }
     }
 

@@ -118,7 +118,7 @@ When `path` is set, metrics are served only at that path.
 
 | Metric | Type | Labels | Description |
 |---|---|---|---|
-| `ferrox_requests_total` | Counter | `provider`, `model_alias`, `model_id`, `status`, `key_name` | Total requests dispatched |
+| `ferrox_requests_total` | Counter | `provider`, `model_alias`, `model_id`, `status`, `key_name` | Total requests dispatched. `status` is the HTTP status the client is served, such as `429` when a provider's rate limit is passed on |
 | `ferrox_request_duration_seconds` | Histogram | `provider`, `model_alias`, `status` | End-to-end latency |
 | `ferrox_ttfb_seconds` | Histogram | `provider`, `model_alias` | Time to first byte |
 | `ferrox_tokens_total` | Counter | `provider`, `model_alias`, `key_name`, `type` | Tokens processed per client (`type`: `prompt`, `completion`, `cache_read`, `cache_write`) |

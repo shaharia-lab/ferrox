@@ -556,20 +556,9 @@ fn record_error_counters(model_alias: &str, provider: &str, e: &ProxyError, stat
         .inc();
 }
 
+/// The status the client is served, so metrics and responses agree.
 pub(crate) fn http_status_for_error(e: &ProxyError) -> u16 {
-    match e {
-        ProxyError::Unauthorized(_) => 401,
-        ProxyError::Forbidden(_) => 403,
-        ProxyError::InvalidRequest { .. } => 400,
-        ProxyError::ModelNotFound(_) => 404,
-        ProxyError::RateLimited(_) | ProxyError::BudgetExceeded(_) => 429,
-        ProxyError::CircuitOpen(_)
-        | ProxyError::ProviderError { .. }
-        | ProxyError::ProviderStreamError { .. } => 502,
-        ProxyError::CredentialUnavailable { .. } => 503,
-        ProxyError::UpstreamTimeout(_) => 504,
-        _ => 500,
-    }
+    crate::error::openai_error_body(e).0
 }
 
 pub(crate) fn error_type_label(e: &ProxyError) -> &'static str {
@@ -1055,6 +1044,16 @@ mod tests {
                 "upstream_timeout",
             ),
             (ProxyError::StreamError("x".into()), 500, "stream_error"),
+            (ProxyError::AwsError("x".into()), 502, "aws_error"),
+            (
+                ProxyError::ProviderError {
+                    provider: "x".into(),
+                    status: 429,
+                    message: "x".into(),
+                },
+                429,
+                "provider_error",
+            ),
             (
                 ProxyError::CredentialUnavailable {
                     provider: "x".into(),
