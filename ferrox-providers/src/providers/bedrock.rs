@@ -1011,9 +1011,10 @@ fn is_credentials_error(e: &(dyn std::error::Error + 'static)) -> bool {
 /// `ThrottlingException: Too many requests`) reaches the client, without
 /// [the operator's AWS identifiers](redact_aws_identifiers). A failure to
 /// connect or to load credentials describes only the operator's setup, so its
-/// text is replaced. Whatever is held back is logged.
-/// It never holds the request. Errors inside a stream that has already started are not
-/// mapped here; they stay [`aws_err`].
+/// text is replaced. Whatever is held back is logged, except for an unusable
+/// endpoint: the SDK's text for that quotes the request, which must reach
+/// neither the client nor the logs. Errors inside a stream that has already
+/// started are not mapped here; they stay [`aws_err`].
 fn sdk_err<E>(
     provider: &str,
     e: aws_sdk_bedrockruntime::error::SdkError<
@@ -1026,6 +1027,16 @@ where
 {
     use aws_sdk_bedrockruntime::error::SdkError;
 
+    // Searched for all the way down: with `assume_role`, the STS call that loads
+    // the credentials uses the same region and endpoint, and fails first.
+    if let Some(endpoint) = causes(&e).find(|c| is_endpoint_error(*c)) {
+        // Only the root cause: the text of an invalid `endpoint_url`'s error
+        // quotes the whole request, so this comes before anything is logged.
+        let root = causes(endpoint).last().unwrap_or(endpoint);
+        return ProxyError::AwsError(format!(
+            "no usable Bedrock endpoint, check aws.region and aws.endpoint_url: {root}"
+        ));
+    }
     let full = error_chain(&e);
     let mut message = redact_aws_identifiers(&full);
     let log_full = || tracing::warn!(provider, error = %full, "Bedrock request failed");
@@ -1035,16 +1046,6 @@ where
     // What AWS support asks for. An unmodeled error already shows it.
     if let Some(id) = e.request_id().filter(|id| !message.contains(id)) {
         message = format!("{message} (request id {id})");
-    }
-    // Searched for all the way down: with `assume_role`, the STS call that loads
-    // the credentials uses the same region and endpoint, and fails first.
-    if let Some(endpoint) = causes(&e).find(|c| is_endpoint_error(*c)) {
-        // Only the root cause: the text of an invalid `endpoint_url`'s error
-        // quotes the whole request.
-        let root = causes(endpoint).last().unwrap_or(endpoint);
-        return ProxyError::AwsError(format!(
-            "no usable Bedrock endpoint, check aws.region and aws.endpoint_url: {root}"
-        ));
     }
     if causes(&e).any(is_credentials_error) {
         log_full();
