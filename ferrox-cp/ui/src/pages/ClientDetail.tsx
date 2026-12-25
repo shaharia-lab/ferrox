@@ -12,7 +12,7 @@ import {
 } from 'recharts'
 import { api, type Client, type UsageSummary, type UsageStats, type AuditEntry } from '../api'
 import { Card, CardHeader, CardBody } from '../components/ui/Card'
-import Badge from '../components/ui/Badge'
+import ClientStatus from '../components/ClientStatus'
 
 function fmtDate(iso: string) {
   return new Date(iso).toLocaleString()
@@ -86,9 +86,7 @@ export default function ClientDetail() {
           {client.data?.name ?? '…'}
         </h1>
         {client.data && (
-          <Badge variant={client.data.active ? 'green' : 'red'}>
-            {client.data.active ? 'active' : 'revoked'}
-          </Badge>
+          <ClientStatus client={client.data} />
         )}
       </div>
 

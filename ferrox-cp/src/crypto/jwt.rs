@@ -160,6 +160,7 @@ mod tests {
             budget_period: None,
             budget_reset_at: None,
             budget_anchor_at: None,
+            budget_revoked_at: None,
         }
     }
 

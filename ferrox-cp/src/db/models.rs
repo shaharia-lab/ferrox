@@ -70,6 +70,15 @@ pub struct Client {
     pub budget_reset_at: Option<DateTime<Utc>>,
     /// Start of the first budget period, which the others are counted from.
     pub budget_anchor_at: Option<DateTime<Utc>>,
+    /// Equal to `revoked_at` if the budget checker revoked the client.
+    pub budget_revoked_at: Option<DateTime<Utc>>,
+}
+
+impl Client {
+    /// Whether the client is revoked only until it is within its budget again.
+    pub fn is_revoked_for_budget(&self) -> bool {
+        !self.active && self.revoked_at.is_some() && self.budget_revoked_at == self.revoked_at
+    }
 }
 
 /// An RSA signing keypair used to issue JWTs.
@@ -94,7 +103,8 @@ pub struct AuditEntry {
     pub id: i64,
     pub client_id: Option<Uuid>,
     /// Event type: `token_issued`, `client_created`, `client_revoked`,
-    /// `key_rotated`, `budget_exceeded`, or any other recorded string.
+    /// `client_reactivated`, `key_rotated`, `budget_exceeded`, or any other
+    /// recorded string.
     #[schema(value_type = String, example = "token_issued")]
     pub event: AuditEvent,
     /// Free-form, event-specific JSON details.
@@ -110,6 +120,7 @@ pub enum AuditEvent {
     TokenIssued,
     ClientCreated,
     ClientRevoked,
+    ClientReactivated,
     KeyRotated,
     BudgetExceeded,
     #[serde(untagged)]
@@ -122,6 +133,7 @@ impl AuditEvent {
             Self::TokenIssued => "token_issued",
             Self::ClientCreated => "client_created",
             Self::ClientRevoked => "client_revoked",
+            Self::ClientReactivated => "client_reactivated",
             Self::KeyRotated => "key_rotated",
             Self::BudgetExceeded => "budget_exceeded",
             Self::Other(s) => s.as_str(),
@@ -138,6 +150,7 @@ impl<'r> sqlx::Decode<'r, sqlx::Postgres> for AuditEvent {
             "token_issued" => Self::TokenIssued,
             "client_created" => Self::ClientCreated,
             "client_revoked" => Self::ClientRevoked,
+            "client_reactivated" => Self::ClientReactivated,
             "key_rotated" => Self::KeyRotated,
             "budget_exceeded" => Self::BudgetExceeded,
             other => Self::Other(other.to_string()),
@@ -179,6 +192,7 @@ mod tests {
             AuditEvent::TokenIssued,
             AuditEvent::ClientCreated,
             AuditEvent::ClientRevoked,
+            AuditEvent::ClientReactivated,
             AuditEvent::KeyRotated,
             AuditEvent::Other("foo_bar".into()),
         ] {

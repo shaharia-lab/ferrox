@@ -10,8 +10,9 @@ use crate::db::models::AuditEvent;
 ///
 /// Every `interval`, the task:
 /// 1. Resets budget periods that have expired (daily/monthly rollover)
-/// 2. Finds active clients whose token usage exceeds their budget
-/// 3. Revokes those clients and writes `BudgetExceeded` audit entries
+/// 2. Re-activates clients that it revoked and that are within their budget again
+/// 3. Finds active clients whose token usage exceeds their budget
+/// 4. Revokes those clients and writes `BudgetExceeded` audit entries
 pub fn spawn_budget_checker(db: sqlx::PgPool, interval: Duration) {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(interval);
@@ -39,7 +40,23 @@ async fn run_budget_check(db: &sqlx::PgPool) -> Result<(), Box<dyn std::error::E
         Err(e) => warn!(error = %e, "budget checker: failed to reset budget periods"),
     }
 
-    // Step 2: Find and revoke over-budget clients.
+    // Step 2: Bring back clients that are within their budget again.
+    for id in client_repo.reactivate_within_budget().await? {
+        info!(client_id = %id, "budget checker: reactivated client");
+        let meta = serde_json::json!({ "reason": "within token budget again" });
+        if let Err(e) = audit_repo
+            .record(Some(id), &AuditEvent::ClientReactivated, Some(&meta))
+            .await
+        {
+            error!(
+                client_id = %id,
+                error = %e,
+                "budget checker: failed to write audit entry"
+            );
+        }
+    }
+
+    // Step 3: Find and revoke over-budget clients.
     let over_budget = client_repo.find_over_budget().await?;
 
     for client in &over_budget {
@@ -51,13 +68,18 @@ async fn run_budget_check(db: &sqlx::PgPool) -> Result<(), Box<dyn std::error::E
             "budget checker: revoking over-budget client"
         );
 
-        if let Err(e) = client_repo.revoke(client.id).await {
-            error!(
-                client_id = %client.id,
-                error = %e,
-                "budget checker: failed to revoke client"
-            );
-            continue;
+        match client_repo.revoke_for_budget(client.id).await {
+            Ok(true) => {}
+            // Someone else has just revoked it.
+            Ok(false) => continue,
+            Err(e) => {
+                error!(
+                    client_id = %client.id,
+                    error = %e,
+                    "budget checker: failed to revoke client"
+                );
+                continue;
+            }
         }
 
         let meta = serde_json::json!({
@@ -85,4 +107,56 @@ async fn run_budget_check(db: &sqlx::PgPool) -> Result<(), Box<dyn std::error::E
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    async fn a_client_is_revoked_and_brought_back(pool: sqlx::PgPool) {
+        let repo = ClientRepository::new(&pool);
+        let models = ["*".to_string()];
+        let id = repo
+            .create(
+                "c",
+                None,
+                "pfx",
+                "hash",
+                &models,
+                10,
+                5,
+                900,
+                Some(1000),
+                Some("daily"),
+            )
+            .await
+            .unwrap()
+            .id;
+        sqlx::query(
+            "INSERT INTO usage_log (client_id, request_id, model, provider, prompt_tokens, \
+             completion_tokens, total_tokens) VALUES ($1, 'r', 'm', 'p', 1500, 0, 1500)",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Twice each: the second check has nothing left to do.
+        for (budget, active) in [(1000, false), (1000, false), (2000, true), (2000, true)] {
+            repo.update_budget(id, Some(budget), Some("daily"))
+                .await
+                .unwrap();
+            run_budget_check(&pool).await.unwrap();
+            let client = repo.find_by_id(id).await.unwrap().unwrap();
+            assert_eq!(client.active, active, "budget {budget}");
+        }
+        let events: Vec<String> =
+            sqlx::query_scalar("SELECT event FROM audit_log WHERE client_id = $1 ORDER BY id")
+                .bind(id)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(events, ["budget_exceeded", "client_reactivated"]);
+    }
 }
