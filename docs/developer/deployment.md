@@ -10,7 +10,7 @@ docker build -t ferrox:local .
 
 The Dockerfile uses a multi-stage build:
 
-- **Builder**: `rust:1.94-slim-bookworm` with OpenSSL and protobuf-compiler
+- **Builder**: the `rust` slim image, at the version in `rust-toolchain.toml`, with OpenSSL and protobuf-compiler
 - **Runtime**: `debian:bookworm-slim` with only `ca-certificates` and `libssl3`
 
 The runtime image runs as a non-root user.

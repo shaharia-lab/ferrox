@@ -378,7 +378,7 @@ mod tests {
         assert_eq!(after.first().map(|m| m.version), Some(CLASSIFIER_MIGRATION));
 
         for migration in before {
-            sqlx::raw_sql(&migration.sql)
+            sqlx::raw_sql(sqlx::AssertSqlSafe(migration.sql.as_str()))
                 .execute(&pool)
                 .await
                 .expect("earlier migration applies");
@@ -394,7 +394,7 @@ mod tests {
         .expect("row at the previous schema version");
 
         for migration in after {
-            sqlx::raw_sql(&migration.sql)
+            sqlx::raw_sql(sqlx::AssertSqlSafe(migration.sql.as_str()))
                 .execute(&pool)
                 .await
                 .expect("classifier migration applies");
