@@ -150,33 +150,37 @@ Authorization: Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...
 
 ### Custom claims
 
-Ferrox reads the following optional custom claims from the JWT payload to control access and rate limiting:
+Ferrox reads optional custom claims from a `ferrox` object in the JWT payload to control access and rate limiting:
 
 ```json
 {
   "iss": "https://your-okta-domain.okta.com/oauth2/default",
   "sub": "service-account-123",
-  "ferrox/tenant_id": "team-backend",
-  "ferrox/client_id": "550e8400-e29b-41d4-a716-446655440000",
-  "ferrox/allowed_models": ["claude-sonnet", "gpt-4o"],
-  "ferrox/rate_limit": {
-    "requests_per_minute": 120,
-    "burst": 20
-  },
-  "ferrox/token_budget": 500000,
-  "ferrox/budget_period": "monthly"
+  "ferrox": {
+    "tenant_id": "team-backend",
+    "client_id": "550e8400-e29b-41d4-a716-446655440000",
+    "allowed_models": ["claude-sonnet", "gpt-4o"],
+    "rate_limit": {
+      "requests_per_minute": 120,
+      "burst": 20
+    },
+    "token_budget": 500000,
+    "budget_period": "monthly"
+  }
 }
 ```
 
+> **Check the tokens of your external issuers.** Earlier versions of this page showed flat claim names such as `"ferrox/tenant_id"`. Ferrox ignores those without a warning, so tokens built that way have no model restriction, no rate limit and no token budget. The claims must be inside one `ferrox` object. Tokens issued by ferrox-cp are not affected.
+
 | Claim | Type | Default if absent |
 |---|---|---|
-| `ferrox/tenant_id` | string | Uses `sub` as bucket key |
-| `ferrox/client_id` | string (UUID) | None — usage not attributed to a CP client |
-| `ferrox/allowed_models` | list or `["*"]` | All aliases allowed |
-| `ferrox/rate_limit.requests_per_minute` | integer | No rate limit |
-| `ferrox/rate_limit.burst` | integer | No rate limit |
-| `ferrox/token_budget` | integer | No budget enforcement |
-| `ferrox/budget_period` | string (`"daily"` or `"monthly"`) | No budget enforcement |
+| `ferrox.tenant_id` | string | Uses `sub` as bucket key |
+| `ferrox.client_id` | string (UUID) | None — usage not attributed to a CP client |
+| `ferrox.allowed_models` | list or `["*"]` | All aliases allowed |
+| `ferrox.rate_limit.requests_per_minute` | integer | No rate limit |
+| `ferrox.rate_limit.burst` | integer | No rate limit |
+| `ferrox.token_budget` | integer | No budget enforcement |
+| `ferrox.budget_period` | string (`"daily"` or `"monthly"`) | No budget enforcement |
 
 ### How a budget is charged
 

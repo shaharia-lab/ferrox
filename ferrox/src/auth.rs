@@ -406,6 +406,33 @@ mod tests {
         assert_eq!(token, "sk-my-secret-key");
     }
 
+    /// Unknown claims are ignored, so a wrong name in the docs would give users
+    /// tokens without limits and no error.
+    #[test]
+    fn the_documented_claims_are_the_ones_read() {
+        let docs = include_str!("../../docs/user/virtual-keys.md");
+        let example = docs
+            .split("```json\n")
+            .skip(1)
+            .filter_map(|block| block.split("```").next())
+            .find(|json| json.contains("\"iss\""))
+            .expect("the docs show a JWT payload");
+        let claims: FerroxJwtClaims = serde_json::from_str(example).unwrap();
+        assert_eq!(claims.sub, "service-account-123");
+
+        let ferrox = claims.ferrox.expect("a `ferrox` object");
+        assert_eq!(ferrox.tenant_id.as_deref(), Some("team-backend"));
+        let client_id = ferrox.client_id.expect("client_id");
+        assert!(Uuid::parse_str(&client_id).is_ok(), "{client_id}");
+        let models = ferrox.allowed_models.expect("allowed_models");
+        assert_eq!(models, ["claude-sonnet", "gpt-4o"]);
+        let rate_limit = ferrox.rate_limit.expect("rate_limit");
+        assert_eq!(rate_limit.requests_per_minute, 120);
+        assert_eq!(rate_limit.burst, 20);
+        assert_eq!(ferrox.token_budget, Some(500_000));
+        assert_eq!(ferrox.budget_period.as_deref(), Some("monthly"));
+    }
+
     #[test]
     fn looks_like_jwt_with_three_parts() {
         assert!(looks_like_jwt("aaa.bbb.ccc"));
