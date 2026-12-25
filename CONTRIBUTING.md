@@ -51,7 +51,7 @@ Install once after cloning:
 pre-commit install
 ```
 
-The hooks run `cargo fmt` and `cargo clippy -- -D warnings` on every commit so issues are caught before they reach CI.
+The hooks run `cargo fmt`, `cargo clippy -- -D warnings`, the config schema check and all tests on every commit, so issues are caught before they reach CI. The tests need Docker, or PostgreSQL and Redis servers in `DATABASE_URL` and `TEST_REDIS_URL`.
 
 ### Build and test
 
