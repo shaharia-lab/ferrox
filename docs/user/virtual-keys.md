@@ -140,6 +140,7 @@ trusted_issuers:
   - issuer: "https://your-okta-domain.okta.com/oauth2/default"
     jwks_uri: "https://your-okta-domain.okta.com/oauth2/default/v1/keys"
     audience: "my-ferrox-gateway"   # optional but recommended
+    trust_claims: true              # the limits in the tokens are used as they are
 ```
 
 2. Clients present the JWT as a Bearer token — no changes to the Authorization header format:

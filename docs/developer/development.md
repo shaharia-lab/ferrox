@@ -198,6 +198,7 @@ To enable JWT-based auth and usage tracking, uncomment these sections in `ferrox
 trusted_issuers:
   - issuer: "http://localhost:9090"
     jwks_uri: "http://localhost:9090/.well-known/jwks.json"
+    trust_claims: true
 
 usage_database_url: "postgres://ferrox:ferrox@localhost:5432/ferrox_cp"
 ```

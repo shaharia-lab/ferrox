@@ -340,7 +340,7 @@ trusted_issuers:
 |---|---|---|
 | `issuer` | yes | Expected `iss` claim value — must match exactly |
 | `jwks_uri` | yes | URL to fetch the JWKS public keys from |
-| `audience` | no | Expected `aud` claim value — omit to skip validation |
+| `audience` | no | Expected `aud` claim value. Tokens with another value, or without the claim, are rejected. Omit to skip validation |
 | `algorithms` | no | Allowed signature algorithms, for example `["RS256", "ES256"]`. `HS*` can't be listed. When omitted, the issuer's keys decide |
 | `trust_claims` | no | Whether the limits in the issuer's tokens are used as they are, see [Issuer policies](#issuer-policies). When omitted, works as `true` and logs a warning at startup |
 | `policy` | with `trust_claims: false` | Limits for the issuer's tokens |
