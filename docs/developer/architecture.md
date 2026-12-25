@@ -42,10 +42,12 @@ flowchart TD
 
 ## Repository layout
 
-This is a Cargo workspace with three crates:
+This is a Cargo workspace with four crates:
 
 - **`ferrox/`** — the gateway binary (this document describes its internals)
 - **`ferrox-cp/`** — the control plane binary (Phase 3, in progress)
+- **`ferrox-budget/`** — when a token budget's periods start and end, shared by
+  the gateway and the control plane
 - **`ferrox-providers/`** — the provider translation layer, as a reusable library
 
 `ferrox-providers` holds everything needed to translate between the OpenAI wire
@@ -153,7 +155,6 @@ Each table has a typed repository struct (`ClientRepository`, `SigningKeyReposit
 ferrox-cp/src/
   main.rs             startup, MIGRATOR static, axum router wiring, background tasks
   budget.rs           periodic budget checker (revokes over-budget clients every 60s)
-  budget_period.rs    when a budget period starts and ends (same rule as in the gateway)
   config.rs           CpConfig loaded from env vars
   state.rs            CpState (db pool + config, Arc-wrapped)
   ui.rs               SPA handler: include_dir! embedding + MIME-typed serving
@@ -218,7 +219,6 @@ ferrox/src/
   state.rs            AppState (shared, Arc-wrapped)
   auth.rs             Bearer token auth: static virtual key or JWKS-validated JWT + budget reservation
   budget_enforcer.rs  BudgetEnforcer trait, RedisBudgetEnforcer (Lua scripts), NoopBudgetEnforcer
-  budget_period.rs    when a budget period starts and ends (same rule as in ferrox-cp)
   event_dispatcher.rs async webhook dispatcher: mpsc channel → per-endpoint delivery with retry + semaphore
   usage_writer.rs     async batched writer: mpsc channel → background flush to usage_log table
   jwks.rs             JWKS cache: fetch, TTL refresh, stale fallback, background task

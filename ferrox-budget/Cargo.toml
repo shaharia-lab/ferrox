@@ -1,0 +1,11 @@
+[package]
+name = "ferrox-budget"
+version = "0.1.0"
+edition = "2024"
+description = "Budget periods, shared by the Ferrox gateway and control plane"
+repository = "https://github.com/shaharia-lab/ferrox"
+license = "MIT"
+publish = false
+
+[dependencies]
+chrono = "0.4"

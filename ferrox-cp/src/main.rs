@@ -2,7 +2,6 @@
 // Phase 3 — public API + admin API + embedded admin UI.
 #![allow(dead_code)]
 mod budget;
-mod budget_period;
 mod config;
 mod crypto;
 mod db;

@@ -32,20 +32,23 @@ COPY ferrox-cp/Cargo.toml ferrox-cp/Cargo.toml
 # workspace at all. The stub lib.rs therefore stays for the whole build; it is
 # never compiled, since only -p ferrox-cp is ever built here.
 COPY ferrox-providers/Cargo.toml ferrox-providers/Cargo.toml
-RUN mkdir -p ferrox/src ferrox-cp/src ferrox-providers/src \
+COPY ferrox-budget/Cargo.toml ferrox-budget/Cargo.toml
+RUN mkdir -p ferrox/src ferrox-cp/src ferrox-budget/src ferrox-providers/src \
     && echo 'fn main() {}' > ferrox/src/main.rs \
     && echo 'fn main() {}' > ferrox-cp/src/main.rs \
+    && : > ferrox-budget/src/lib.rs \
     && : > ferrox-providers/src/lib.rs \
     && cargo build --locked --release -p ferrox-cp \
-    && rm -rf ferrox/src ferrox-cp/src
+    && rm -rf ferrox/src ferrox-cp/src ferrox-budget/src
 
 # Copy the built UI so include_dir! can embed it
 COPY --from=ui-builder /build/ferrox-cp/ui/dist ./ferrox-cp/ui/dist
 
 # Copy real source and rebuild only ferrox-cp (deps already cached above)
+COPY ferrox-budget/src ./ferrox-budget/src
 COPY ferrox-cp/src ./ferrox-cp/src
 COPY ferrox-cp/migrations ./ferrox-cp/migrations
-RUN touch ferrox-cp/src/main.rs \
+RUN touch ferrox-cp/src/main.rs ferrox-budget/src/lib.rs \
     && cargo build --locked --release -p ferrox-cp
 
 # ── Stage 3: Runtime ──────────────────────────────────────────────────────────

@@ -202,7 +202,9 @@ itself uses are recorded with the request but never charged to the budget.
 
 ### Budget periods
 
-`ferrox.budget_anchor` is the time a client's first budget period started. Later periods start a whole number of days or calendar months after it, in UTC. A monthly budget that started on the 31st starts on the last day of a shorter month. The budget is full again at the start of each period, without a new token.
+`ferrox.budget_anchor` is the time a client's first budget period started. Later periods start a whole number of days or calendar months after it, in UTC. A monthly budget that started on the 31st starts on the last day of a shorter month. The gateway's count of used tokens starts again from zero with each period, without a new token.
+
+The control plane also revokes a client whose recorded usage goes over its budget. That client stays revoked when the next period starts, until someone reactivates it.
 
 The control plane sets the anchor when:
 

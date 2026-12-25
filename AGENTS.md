@@ -4,11 +4,12 @@ This file provides guidance to AI coding agents (Claude Code, Codex, Cursor, Cop
 
 ## Project Overview
 
-**Ferrox** is a stateless, horizontally-scalable LLM API gateway written in Rust that exposes an OpenAI-compatible API and routes requests to multiple LLM providers (Anthropic, OpenAI, Gemini, AWS Bedrock, GLM). It consists of two binaries and one library in a Cargo workspace:
+**Ferrox** is a stateless, horizontally-scalable LLM API gateway written in Rust that exposes an OpenAI-compatible API and routes requests to multiple LLM providers (Anthropic, OpenAI, Gemini, AWS Bedrock, GLM). It consists of two binaries and two libraries in a Cargo workspace:
 
 - `ferrox` — the gateway binary (request routing, rate limiting, circuit breaking)
 - `ferrox-cp` — the control plane binary (JWT key management, API client CRUD, embedded React admin UI)
 - `ferrox-providers` — the provider translation layer as a reusable library (wire types, `ProxyError`, Anthropic Messages translation, provider adapters). Consumed by `ferrox` with all features on; consumable standalone by other apps. Default build has no `axum`, no `utoipa` and no AWS SDK — those are the `axum`, `openapi` and `bedrock` features. MSRV 1.88 except with `bedrock`. See `ferrox-providers/README.md`.
+- `ferrox-budget` — when a token budget's periods start and end; internal, shared by `ferrox` and `ferrox-cp`
 
 ## Essential Commands
 

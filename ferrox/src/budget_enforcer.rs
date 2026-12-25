@@ -5,8 +5,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use deadpool_redis::Pool;
-
-use crate::budget_period::current_period;
+use ferrox_budget::current_period;
 
 /// Pre-request budget reservation + post-response reconciliation.
 ///

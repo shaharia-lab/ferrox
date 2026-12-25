@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
+use ferrox_budget::current_period;
 use uuid::Uuid;
 
-use crate::budget_period::current_period;
 use crate::db::error::RepoError;
 use crate::db::models::Client;
 
