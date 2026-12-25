@@ -27,7 +27,7 @@ make lint               # cargo clippy --workspace -- -D warnings
 make check              # fmt-check + lint + test (CI equivalent)
 
 # Testing
-make test                     # cargo test --workspace (requires PostgreSQL for ferrox-cp)
+make test                     # all tests, via scripts/test.sh (needs Docker, or PostgreSQL in DATABASE_URL)
 cargo test -p ferrox          # Gateway tests only (no DB required)
 cargo test -p ferrox-providers --all-features  # Translation-layer compat suite (no DB required)
 cargo test -p ferrox-cp -- --test-threads=1  # CP integration tests (requires DATABASE_URL)
