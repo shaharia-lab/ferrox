@@ -17,20 +17,23 @@ COPY ferrox/Cargo.toml ferrox/Cargo.toml
 COPY ferrox/build.rs ferrox/build.rs
 COPY ferrox-cp/Cargo.toml ferrox-cp/Cargo.toml
 COPY ferrox-budget/Cargo.toml ferrox-budget/Cargo.toml
+COPY ferrox-jwks/Cargo.toml ferrox-jwks/Cargo.toml
 COPY ferrox-providers/Cargo.toml ferrox-providers/Cargo.toml
-RUN mkdir -p ferrox/src ferrox-cp/src ferrox-budget/src ferrox-providers/src \
+RUN mkdir -p ferrox/src ferrox-cp/src ferrox-budget/src ferrox-jwks/src ferrox-providers/src \
     && echo 'fn main() {}' > ferrox/src/main.rs \
     && echo 'fn main() {}' > ferrox-cp/src/main.rs \
     && : > ferrox-budget/src/lib.rs \
+    && : > ferrox-jwks/src/lib.rs \
     && : > ferrox-providers/src/lib.rs \
     && cargo build --locked --release -p ferrox \
-    && rm -rf ferrox/src ferrox-cp/src ferrox-budget/src ferrox-providers/src
+    && rm -rf ferrox/src ferrox-cp/src ferrox-budget/src ferrox-jwks/src ferrox-providers/src
 
 # Copy real source and rebuild only ferrox (deps already cached above)
 COPY ferrox-budget/src ./ferrox-budget/src
+COPY ferrox-jwks/src ./ferrox-jwks/src
 COPY ferrox-providers/src ./ferrox-providers/src
 COPY ferrox/src ./ferrox/src
-RUN touch ferrox/src/main.rs ferrox-budget/src/lib.rs ferrox-providers/src/lib.rs \
+RUN touch ferrox/src/main.rs ferrox-budget/src/lib.rs ferrox-jwks/src/lib.rs ferrox-providers/src/lib.rs \
     && cargo build --locked --release -p ferrox
 
 # ── Stage 2: Runtime ──────────────────────────────────────────────────────────

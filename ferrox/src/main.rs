@@ -4,7 +4,6 @@ mod classifier;
 mod config;
 mod event_dispatcher;
 mod handlers;
-mod jwks;
 mod lb;
 mod metrics;
 mod openapi;
@@ -111,13 +110,15 @@ async fn main() -> Result<(), anyhow::Error> {
     };
 
     // 8. Build JWKS cache and prefetch
-    let http_client = reqwest::Client::new();
-    let jwks_cache = Arc::new(jwks::JwksCache::new(
-        config.trusted_issuers.clone(),
-        config.jwks_cache_ttl_secs,
-        http_client,
-    ));
-    jwks_cache.prefetch_all().await;
+    let jwks_uris: Vec<String> = config
+        .trusted_issuers
+        .iter()
+        .map(|issuer| issuer.jwks_uri.clone())
+        .collect();
+    let jwks_cache = Arc::new(ferrox_jwks::JwksCache::new(
+        std::time::Duration::from_secs(config.jwks_cache_ttl_secs),
+    )?);
+    jwks_cache.refresh_all(&jwks_uris).await;
     for issuer in &config.trusted_issuers {
         if issuer.trust_claims.is_none() {
             tracing::warn!(
@@ -129,7 +130,7 @@ async fn main() -> Result<(), anyhow::Error> {
         }
     }
     if !config.trusted_issuers.is_empty() {
-        jwks_cache.clone().spawn_refresh_task();
+        jwks_cache.clone().spawn_refresh_task(jwks_uris);
         tracing::info!(
             count = config.trusted_issuers.len(),
             "Trusted JWKS issuers configured"

@@ -1,5 +1,5 @@
 [workspace]
-members = ["ferrox", "ferrox-budget", "ferrox-cp", "ferrox-providers"]
+members = ["ferrox", "ferrox-budget", "ferrox-cp", "ferrox-jwks", "ferrox-providers"]
 resolver = "2"
 
 [profile.release]

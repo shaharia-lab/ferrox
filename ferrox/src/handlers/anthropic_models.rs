@@ -44,12 +44,12 @@ mod tests {
         Config, DefaultsConfig, ModelConfig, RateLimitingConfig, RoutingConfig, RoutingStrategy,
         ServerConfig, TelemetryConfig,
     };
-    use crate::jwks::JwksCache;
     use crate::metrics::Metrics;
     use crate::providers::ProviderRegistry;
     use crate::ratelimit::MemoryBackend;
     use crate::router::ModelRouter;
     use axum::extract::State;
+    use ferrox_jwks::JwksCache;
     use std::collections::HashMap;
     use std::sync::{Arc, atomic::AtomicBool};
 
@@ -85,7 +85,7 @@ mod tests {
         let registry: ProviderRegistry = HashMap::new();
         let router = ModelRouter::from_config(&config, &registry).unwrap();
         let resolver = crate::classifier::RouteResolver::build(&config, router).unwrap();
-        let jwks_cache = JwksCache::new(vec![], 300, reqwest::Client::new());
+        let jwks_cache = JwksCache::new(std::time::Duration::from_secs(300)).unwrap();
 
         AppState {
             rate_limit_backend: Arc::new(MemoryBackend::new()),

@@ -4,12 +4,13 @@ This file provides guidance to AI coding agents (Claude Code, Codex, Cursor, Cop
 
 ## Project Overview
 
-**Ferrox** is a stateless, horizontally-scalable LLM API gateway written in Rust that exposes an OpenAI-compatible API and routes requests to multiple LLM providers (Anthropic, OpenAI, Gemini, AWS Bedrock, GLM). It consists of two binaries and two libraries in a Cargo workspace:
+**Ferrox** is a stateless, horizontally-scalable LLM API gateway written in Rust that exposes an OpenAI-compatible API and routes requests to multiple LLM providers (Anthropic, OpenAI, Gemini, AWS Bedrock, GLM). It consists of two binaries and three libraries in a Cargo workspace:
 
 - `ferrox` — the gateway binary (request routing, rate limiting, circuit breaking)
 - `ferrox-cp` — the control plane binary (JWT key management, API client CRUD, embedded React admin UI)
 - `ferrox-providers` — the provider translation layer as a reusable library (wire types, `ProxyError`, Anthropic Messages translation, provider adapters). Consumed by `ferrox` with all features on; consumable standalone by other apps. Default build has no `axum`, no `utoipa` and no AWS SDK — those are the `axum`, `openapi` and `bedrock` features. MSRV 1.88 except with `bedrock`. See `ferrox-providers/README.md`.
 - `ferrox-budget` — when a token budget's periods start and end; internal, shared by `ferrox` and `ferrox-cp`
+- `ferrox-jwks` — fetches and caches the public keys of JWT issuers; internal, shared by `ferrox` and `ferrox-cp`
 
 ## Essential Commands
 
@@ -66,7 +67,7 @@ Client → [auth middleware] → [rate limiter] → RouteResolver (ModelRouter)
 ```
 
 1. **Auth** (`ferrox/src/auth.rs`): Bearer token validates against virtual keys or JWT (JWKS-backed)
-2. **JWKS cache** (`ferrox/src/jwks.rs`): TTL refresh with stale fallback; `jwks_uri` points to ferrox-cp
+2. **JWKS cache** (`ferrox-jwks`): TTL refresh with stale fallback; `jwks_uri` points to ferrox-cp
 3. **RouteResolver** (`ferrox/src/classifier/resolver.rs`): Resolves the requested alias → `RoutePool` through `ModelRouter` (`ferrox/src/router.rs`); a classified alias is first mapped by its `Classifier` to a tier's alias, or to `fallback_alias` on any classifier failure
 4. **RoutePool** (`ferrox/src/lb/`): Selects target using configured strategy
 5. **Circuit Breaker** (`ferrox/src/lb/circuit_breaker.rs`): Per-provider+model, lock-free via `AtomicU8`

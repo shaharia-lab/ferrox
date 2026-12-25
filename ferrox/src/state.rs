@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
+use ferrox_jwks::JwksCache;
+
 use crate::budget_enforcer::BudgetEnforcer;
 use crate::classifier::RouteResolver;
 use crate::config::Config;
 use crate::event_dispatcher::EventDispatcher;
-use crate::jwks::JwksCache;
 use crate::metrics::Metrics;
 use crate::providers::ProviderRegistry;
 use crate::ratelimit::RateLimitBackend;

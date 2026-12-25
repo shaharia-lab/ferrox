@@ -363,11 +363,9 @@ async fn harness(alias: &str, routing: Value, upstream: &MockUpstream) -> Harnes
         rate_limit_backend: Arc::new(crate::ratelimit::MemoryBackend::new()),
         metrics: Arc::new(crate::metrics::Metrics::new()),
         ready: Arc::new(AtomicBool::new(true)),
-        jwks_cache: Arc::new(crate::jwks::JwksCache::new(
-            vec![],
-            300,
-            reqwest::Client::new(),
-        )),
+        jwks_cache: Arc::new(
+            ferrox_jwks::JwksCache::new(std::time::Duration::from_secs(300)).unwrap(),
+        ),
         usage_writer,
         budget_enforcer: Arc::new(crate::budget_enforcer::NoopBudgetEnforcer),
         event_dispatcher,

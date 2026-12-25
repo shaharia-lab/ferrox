@@ -122,18 +122,12 @@ impl Gateway {
             .unwrap();
         let router = crate::router::ModelRouter::from_config(&config, &registry).unwrap();
         let resolver = crate::classifier::RouteResolver::build(&config, router).unwrap();
-        let jwks_cache = crate::jwks::JwksCache::new(
-            config.trusted_issuers.clone(),
-            300,
-            reqwest::Client::new(),
-        );
+        let jwks_cache = ferrox_jwks::JwksCache::new(std::time::Duration::from_secs(300)).unwrap();
         let jwks: jsonwebtoken::jwk::JwkSet = serde_json::from_value(serde_json::json!({
             "keys": [{"kty": "oct", "kid": KID, "alg": "HS256", "k": URL_SAFE_NO_PAD.encode(SECRET)}]
         }))
         .unwrap();
-        jwks_cache
-            .seed_for_test(ISSUER, &format!("{ISSUER}/jwks.json"), jwks)
-            .await;
+        jwks_cache.seed(&format!("{ISSUER}/jwks.json"), jwks);
 
         let budget = Arc::new(RecordingBudget::default());
         let state = AppState {

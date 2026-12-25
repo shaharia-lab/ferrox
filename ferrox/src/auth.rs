@@ -218,13 +218,13 @@ async fn validate_jwt(token: &str, state: &AppState) -> Result<AuthOutcome, Prox
     // 3. Get decoding key from JWKS cache (refreshes if needed)
     let (decoding_key, alg) = state
         .jwks_cache
-        .get_decoding_key(&iss, header.kid.as_deref())
+        .decoding_key(
+            &issuer_cfg.jwks_uri,
+            issuer_cfg.allowed_algorithms(),
+            &header,
+        )
         .await
         .ok_or_else(|| ProxyError::Unauthorized("Invalid token".to_string()))?;
-
-    if !issuer_cfg.allows_algorithm(alg) {
-        return Err(ProxyError::Unauthorized("Invalid token".to_string()));
-    }
 
     // 4. Full JWT validation (signature + expiry + issuer + optional audience)
     let mut validation = jsonwebtoken::Validation::new(alg);
@@ -566,11 +566,11 @@ mod tests {
             Config, DefaultsConfig, RateLimitConfig, RateLimitingConfig, ServerConfig,
             TelemetryConfig, VirtualKeyConfig,
         };
-        use crate::jwks::JwksCache;
         use crate::metrics::Metrics;
         use crate::providers::ProviderRegistry;
         use crate::ratelimit::MemoryBackend;
         use crate::router::ModelRouter;
+        use ferrox_jwks::JwksCache;
 
         fn config_with_key(key_str: &str, rpm: Option<u32>) -> Config {
             Config {
@@ -602,7 +602,7 @@ mod tests {
             let registry: ProviderRegistry = HashMap::new();
             let router = ModelRouter::from_config(&config, &registry).unwrap();
             let resolver = crate::classifier::RouteResolver::build(&config, router).unwrap();
-            let jwks_cache = JwksCache::new(vec![], 300, reqwest::Client::new());
+            let jwks_cache = JwksCache::new(std::time::Duration::from_secs(300)).unwrap();
             AppState {
                 rate_limit_backend: Arc::new(MemoryBackend::new()),
                 resolver: Arc::new(resolver),
@@ -711,11 +711,11 @@ mod tests {
             Config, DefaultsConfig, RateLimitingConfig, ServerConfig, TelemetryConfig,
             TrustedIssuerConfig,
         };
-        use crate::jwks::JwksCache;
         use crate::metrics::Metrics;
         use crate::providers::ProviderRegistry;
         use crate::ratelimit::MemoryBackend;
         use crate::router::ModelRouter;
+        use ferrox_jwks::JwksCache;
 
         const SECRET: &[u8] = b"test-secret-for-jwt-auth-tests";
         const KID: &str = "test-kid";
@@ -777,18 +777,9 @@ mod tests {
             let registry: ProviderRegistry = HashMap::new();
             let router = ModelRouter::from_config(&config, &registry).unwrap();
             let resolver = crate::classifier::RouteResolver::build(&config, router).unwrap();
-            let jwks_cache = JwksCache::new(
-                config.trusted_issuers.clone(),
-                config.jwks_cache_ttl_secs,
-                reqwest::Client::new(),
-            );
-            jwks_cache
-                .seed_for_test(
-                    ISSUER,
-                    &format!("{}/jwks.json", ISSUER),
-                    oct_jwks(KID, SECRET),
-                )
-                .await;
+            let jwks_cache =
+                JwksCache::new(std::time::Duration::from_secs(config.jwks_cache_ttl_secs)).unwrap();
+            jwks_cache.seed(&format!("{}/jwks.json", ISSUER), oct_jwks(KID, SECRET));
             AppState {
                 rate_limit_backend: Arc::new(MemoryBackend::new()),
                 resolver: Arc::new(resolver),
