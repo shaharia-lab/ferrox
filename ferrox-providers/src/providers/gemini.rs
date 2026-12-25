@@ -9,7 +9,8 @@ use uuid::Uuid;
 
 use crate::config::{DefaultsConfig, ProviderConfig};
 use crate::error::ProxyError;
-use crate::providers::{ProviderAdapter, ProviderStream, parse_sse_stream, send_checked};
+use crate::providers::stream_limits::StreamLimits;
+use crate::providers::{ProviderAdapter, ProviderStream, parse_sse_stream_within, send_checked};
 use crate::types::{
     ChatCompletionChunk, ChatCompletionRequest, ChatCompletionResponse, ChatMessage, Choice,
     ChunkChoice, ChunkDelta, ContentPart, FunctionCall, MessageContent, StopSequences,
@@ -28,6 +29,7 @@ pub struct GeminiAdapter {
     api_key: String,
     base_url: String,
     client: Client,
+    limits: StreamLimits,
 }
 
 impl GeminiAdapter {
@@ -52,6 +54,7 @@ impl GeminiAdapter {
                 .clone()
                 .unwrap_or_else(|| DEFAULT_BASE_URL.to_string()),
             client,
+            limits: timeouts.into(),
         })
     }
 }
@@ -59,14 +62,19 @@ impl GeminiAdapter {
 impl GeminiAdapter {
     /// POST `body` to `url` with the API key, turning an error status into a
     /// [`ProxyError::ProviderError`].
-    async fn post(&self, url: &str, body: &GeminiRequest) -> Result<reqwest::Response, ProxyError> {
+    async fn post(
+        &self,
+        url: &str,
+        body: &GeminiRequest,
+        ttfb: Option<Duration>,
+    ) -> Result<reqwest::Response, ProxyError> {
         let request = self
             .client
             .post(url)
             .header("Content-Type", "application/json")
             .header(API_KEY_HEADER, &self.api_key)
             .json(body);
-        send_checked(&self.name, request).await
+        send_checked(&self.name, request, ttfb, self.limits.idle).await
     }
 
     /// Gemini can't fetch an arbitrary image URL, so download any http(s) image
@@ -184,7 +192,7 @@ impl ProviderAdapter for GeminiAdapter {
             self.base_url, model_id
         );
 
-        let resp = self.post(&url, &body).await?;
+        let resp = self.post(&url, &body, None).await?;
 
         let gemini_resp: GeminiResponse = resp.json().await?;
         Ok(gemini_to_openai_response(gemini_resp, model_id))
@@ -202,13 +210,13 @@ impl ProviderAdapter for GeminiAdapter {
             self.base_url, model_id
         );
 
-        let resp = self.post(&url, &body).await?;
+        let resp = self.post(&url, &body, self.limits.ttfb).await?;
 
         let provider_name = self.name.clone();
         let model_id = model_id.to_string();
         let msg_id = Uuid::new_v4().to_string();
 
-        let sse_stream = parse_sse_stream(resp);
+        let sse_stream = parse_sse_stream_within(resp, self.limits.idle);
 
         let chunk_stream = async_stream::stream! {
             futures::pin_mut!(sse_stream);
