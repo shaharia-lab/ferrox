@@ -4,8 +4,8 @@ use once_cell::sync::Lazy;
 use prometheus::core::{Collector, Desc};
 use prometheus::proto::MetricFamily;
 use prometheus::{
-    CounterVec, GaugeVec, HistogramVec, Opts, TextEncoder, register_counter_vec,
-    register_gauge_vec, register_histogram_vec,
+    CounterVec, GaugeVec, HistogramVec, IntCounter, Opts, TextEncoder, register_counter_vec,
+    register_gauge_vec, register_histogram_vec, register_int_counter,
 };
 
 use crate::providers::{ProviderAdapter, ProviderRegistry};
@@ -201,6 +201,16 @@ pub static RATELIMIT_BACKEND_ERRORS_TOTAL: Lazy<CounterVec> = Lazy::new(|| {
         &["backend"]
     )
     .expect("register ferrox_ratelimit_backend_errors_total")
+});
+
+/// Usage records that were not saved, because the control plane has no client
+/// with their `client_id`.
+pub static USAGE_RECORDS_SKIPPED_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
+    register_int_counter!(
+        "ferrox_usage_records_skipped_total",
+        "Usage records not saved because their client does not exist"
+    )
+    .expect("register ferrox_usage_records_skipped_total")
 });
 
 /// Which target was selected by the load balancer.
