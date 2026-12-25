@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::config::{DefaultsConfig, ProviderConfig};
 use crate::error::ProxyError;
-use crate::providers::{ProviderAdapter, ProviderStream, parse_sse_stream};
+use crate::providers::{ProviderAdapter, ProviderStream, parse_sse_stream, send_checked};
 use crate::types::{
     ChatCompletionChunk, ChatCompletionRequest, ChatCompletionResponse, ChatMessage, Choice,
     ChunkChoice, ChunkDelta, ContentPart, FunctionCall, MessageContent, StopSequences,
@@ -60,32 +60,13 @@ impl GeminiAdapter {
     /// POST `body` to `url` with the API key, turning an error status into a
     /// [`ProxyError::ProviderError`].
     async fn post(&self, url: &str, body: &GeminiRequest) -> Result<reqwest::Response, ProxyError> {
-        let resp = self
+        let request = self
             .client
             .post(url)
             .header("Content-Type", "application/json")
             .header(API_KEY_HEADER, &self.api_key)
-            .json(body)
-            .send()
-            .await
-            .map_err(|e| {
-                if e.is_timeout() {
-                    ProxyError::UpstreamTimeout(e.to_string())
-                } else {
-                    ProxyError::HttpClientError(e)
-                }
-            })?;
-
-        let status = resp.status().as_u16();
-        if status >= 400 {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(ProxyError::ProviderError {
-                provider: self.name.clone(),
-                status,
-                message: text,
-            });
-        }
-        Ok(resp)
+            .json(body);
+        send_checked(&self.name, request).await
     }
 
     /// Gemini can't fetch an arbitrary image URL, so download any http(s) image

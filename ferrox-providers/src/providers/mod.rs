@@ -190,6 +190,32 @@ pub async fn build_registry(
 
 // ── SSE parsing utility ──────────────────────────────────────────────────────
 
+/// Send `request` to `provider`, turning an HTTP error status into a
+/// [`ProxyError::ProviderError`] carrying the upstream's body.
+#[cfg(any(feature = "gemini", feature = "openai"))]
+async fn send_checked(
+    provider: &str,
+    request: reqwest::RequestBuilder,
+) -> Result<Response, ProxyError> {
+    let resp = request.send().await.map_err(|e| {
+        if e.is_timeout() {
+            ProxyError::UpstreamTimeout(e.to_string())
+        } else {
+            ProxyError::HttpClientError(e)
+        }
+    })?;
+
+    let status = resp.status().as_u16();
+    if status >= 400 {
+        return Err(ProxyError::ProviderError {
+            provider: provider.to_string(),
+            status,
+            message: resp.text().await.unwrap_or_default(),
+        });
+    }
+    Ok(resp)
+}
+
 /// Parse a raw byte stream from an HTTP response into `(event_type, data)` pairs.
 ///
 /// Uses `eventsource-stream` for spec-compliant SSE parsing, including correct

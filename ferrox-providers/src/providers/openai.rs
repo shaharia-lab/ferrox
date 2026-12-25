@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 
 use crate::config::{DefaultsConfig, ProviderConfig, ResponsesMode};
 use crate::error::ProxyError;
-use crate::providers::{ProviderAdapter, ProviderStream, parse_sse_stream};
+use crate::providers::{ProviderAdapter, ProviderStream, parse_sse_stream, send_checked};
 use crate::responses_types::{NativeResponse, NativeResponsesEvent, NativeResponsesStream};
 use crate::types::{
     ChatCompletionChunk, ChatCompletionRequest, ChatCompletionResponse, ChatMessage,
@@ -100,32 +100,13 @@ impl OpenAIAdapter {
         url: &str,
         body: &impl Serialize,
     ) -> Result<reqwest::Response, ProxyError> {
-        let resp = self
+        let request = self
             .client
             .post(url)
             .header("Authorization", format!("Bearer {}", self.api_key))
             .header("Content-Type", "application/json")
-            .json(body)
-            .send()
-            .await
-            .map_err(|e| {
-                if e.is_timeout() {
-                    ProxyError::UpstreamTimeout(e.to_string())
-                } else {
-                    ProxyError::HttpClientError(e)
-                }
-            })?;
-
-        let status = resp.status().as_u16();
-        if status >= 400 {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(ProxyError::ProviderError {
-                provider: self.name.clone(),
-                status,
-                message: text,
-            });
-        }
-        Ok(resp)
+            .json(body);
+        send_checked(&self.name, request).await
     }
 }
 
