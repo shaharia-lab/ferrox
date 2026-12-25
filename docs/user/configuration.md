@@ -393,6 +393,7 @@ How the claims of such a token are used:
 | `ferrox.client_id`, `ferrox.budget_period`, `ferrox.budget_anchor` | Ignored |
 
 - The limits apply to each subject, and the issuer decides how many subjects it has. There is no limit for all of them together.
+- A request needs 4096 free tokens in the budget before it runs, see [How a budget is charged](virtual-keys.md#how-a-budget-is-charged). A smaller budget, from the policy or a claim, allows no requests.
 - Subjects of different issuers never share a limit, even if they have the same name, and don't share one with a virtual key or a control plane client.
 - Logs and webhooks name the subject as `<issuer>|<subject>`. Metrics only name the issuer.
 - The usage is not recorded in the control plane's database, since the subject is not one of its clients.

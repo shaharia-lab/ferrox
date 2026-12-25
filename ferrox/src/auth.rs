@@ -266,10 +266,12 @@ async fn validate_jwt(token: &str, state: &AppState) -> Result<AuthOutcome, Prox
     warn_about_flat_claims(&claims, &iss);
     let subject = claims.sub;
     let ferrox = claims.ferrox.unwrap_or_default();
-    match &issuer_cfg.policy {
-        Some(policy) if issuer_cfg.trust_claims == Some(false) => {
+    match (issuer_cfg.trust_claims, &issuer_cfg.policy) {
+        (Some(false), Some(policy)) => {
             authorize_with_policy(&iss, policy, subject, ferrox, state).await
         }
+        // The config check doesn't allow this. Without limits, allow nothing.
+        (Some(false), None) => Err(ProxyError::Unauthorized("Invalid token".to_string())),
         _ => authorize_with_claims(subject, ferrox, state).await,
     }
 }
@@ -867,6 +869,18 @@ mod tests {
         async fn algorithm_that_is_not_allowed_returns_unauthorized() {
             let mut config = config_with_issuer(ISSUER, None);
             config.trusted_issuers[0].algorithms = Some(vec![jsonwebtoken::Algorithm::RS256]);
+            let state = build_state(config).await;
+            let token = make_jwt(valid_claims(), SECRET, KID);
+            let err = validate_jwt(&token, &state).await.unwrap_err();
+            assert!(matches!(err, ProxyError::Unauthorized(_)));
+        }
+
+        #[tokio::test]
+        async fn untrusted_claims_without_a_policy_return_unauthorized() {
+            let mut config = config_with_issuer(ISSUER, None);
+            config.trusted_issuers[0].trust_claims = Some(false);
+            // So that the shared secret is not the reason.
+            config.trusted_issuers[0].algorithms = Some(vec![jsonwebtoken::Algorithm::HS256]);
             let state = build_state(config).await;
             let token = make_jwt(valid_claims(), SECRET, KID);
             let err = validate_jwt(&token, &state).await.unwrap_err();
