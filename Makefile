@@ -15,7 +15,7 @@ build-release:
 # ── Quality ────────────────────────────────────────────────────────────────────
 
 test:
-	cargo test --workspace
+	scripts/test.sh
 
 fmt:
 	cargo fmt --all

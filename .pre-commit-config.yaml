@@ -1,3 +1,6 @@
+# Merges too: git runs a different hook for them.
+default_install_hook_types: [pre-commit, pre-merge-commit]
+
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
@@ -27,9 +30,21 @@ repos:
         types: [rust]
         pass_filenames: false
 
-      - id: validate-config-schema
-        name: validate config schema
-        entry: bash -c 'if command -v check-jsonschema >/dev/null 2>&1; then find . -name "config*.yaml" -o -name "config*.yml" | grep -v ".pre-commit" | xargs -I{} check-jsonschema --schemafile ferrox/config.schema.json {} 2>/dev/null || true; fi'
+      # Always runs: some tests read the docs, configs and migrations too.
+      - id: tests
+        name: tests
+        entry: scripts/test.sh
         language: system
-        files: \.(yaml|yml|json)$
+        always_run: true
+        pass_filenames: false
+
+  # The same version as in .github/requirements/check-jsonschema.txt.
+  - repo: https://github.com/python-jsonschema/check-jsonschema
+    rev: 0.40.0
+    hooks:
+      - id: check-jsonschema
+        name: validate config schema
+        # Every config, as a change to the schema can make any of them invalid.
+        entry: bash -c 'git ls-files -z "ferrox/config/*.yaml" | xargs -0 check-jsonschema --schemafile ferrox/config.schema.json'
+        files: ^ferrox/config(/.*\.yaml|\.schema\.json)$
         pass_filenames: false
