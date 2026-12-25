@@ -13,7 +13,7 @@ path = "src/main.rs"
 [dependencies]
 ferrox-budget = { path = "../ferrox-budget" }
 # Provider translation layer (workspace member; also consumable standalone)
-ferrox-providers = { path = "../ferrox-providers", version = "0.5", features = [
+ferrox-providers = { path = "../ferrox-providers", version = "0.6", features = [
     "anthropic",
     "openai",
     "gemini",
