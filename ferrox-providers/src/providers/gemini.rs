@@ -18,6 +18,8 @@ use crate::types::{
 use std::collections::HashMap;
 
 const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com";
+/// Carries the API key. Never put it in the URL: reqwest errors print that.
+const API_KEY_HEADER: &str = "x-goog-api-key";
 
 // ── Adapter ──────────────────────────────────────────────────────────────────
 
@@ -166,14 +168,15 @@ impl ProviderAdapter for GeminiAdapter {
         let req = self.inline_remote_images(req).await;
         let body = build_request_body(&req);
         let url = format!(
-            "{}/v1beta/models/{}:generateContent?key={}",
-            self.base_url, model_id, self.api_key
+            "{}/v1beta/models/{}:generateContent",
+            self.base_url, model_id
         );
 
         let resp = self
             .client
             .post(&url)
             .header("Content-Type", "application/json")
+            .header(API_KEY_HEADER, &self.api_key)
             .json(&body)
             .send()
             .await
@@ -207,14 +210,15 @@ impl ProviderAdapter for GeminiAdapter {
         let req = self.inline_remote_images(req).await;
         let body = build_request_body(&req);
         let url = format!(
-            "{}/v1beta/models/{}:streamGenerateContent?key={}&alt=sse",
-            self.base_url, model_id, self.api_key
+            "{}/v1beta/models/{}:streamGenerateContent?alt=sse",
+            self.base_url, model_id
         );
 
         let resp = self
             .client
             .post(&url)
             .header("Content-Type", "application/json")
+            .header(API_KEY_HEADER, &self.api_key)
             .json(&body)
             .send()
             .await
@@ -794,6 +798,44 @@ mod tests {
             &DefaultsConfig::default(),
         )
         .unwrap()
+    }
+
+    /// reqwest puts the request URL into its error text, which reaches logs
+    /// and clients, so the key must travel in a header.
+    #[tokio::test]
+    async fn api_key_is_sent_as_a_header_and_stays_out_of_errors() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        const KEY: &str = "test-gemini-key";
+        let server = MockServer::start().await;
+        for action in ["generateContent", "streamGenerateContent"] {
+            Mock::given(method("POST"))
+                .and(path(format!("/v1beta/models/m:{action}")))
+                .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+                .mount(&server)
+                .await;
+        }
+        let mut gemini = adapter();
+        gemini.api_key = KEY.into();
+        gemini.base_url = server.uri();
+        let req: ChatCompletionRequest = serde_json::from_value(serde_json::json!({
+            "model": "m", "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .unwrap();
+
+        // The body is not JSON, so this fails with a reqwest error.
+        let err = gemini.chat(&req, "m").await.unwrap_err();
+        assert!(!err.to_string().contains(KEY), "{err}");
+        assert!(gemini.chat_stream(&req, "m").await.is_ok());
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        for request in &requests {
+            assert!(!request.url.as_str().contains(KEY), "{}", request.url);
+            assert_eq!(request.headers["x-goog-api-key"], KEY);
+        }
+        assert_eq!(requests[1].url.query(), Some("alt=sse"));
     }
 
     #[test]
