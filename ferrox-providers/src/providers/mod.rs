@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use async_trait::async_trait;
-use eventsource_stream::Eventsource;
+use eventsource_stream::{EventStreamError, Eventsource};
 use futures::stream::{BoxStream, StreamExt};
 use reqwest::Response;
 use serde_json::{Map, Value};
@@ -199,13 +199,7 @@ async fn send_checked(
     provider: &str,
     request: reqwest::RequestBuilder,
 ) -> Result<Response, ProxyError> {
-    let resp = request.send().await.map_err(|e| {
-        if e.is_timeout() {
-            ProxyError::UpstreamTimeout(e.to_string())
-        } else {
-            ProxyError::HttpClientError(e)
-        }
-    })?;
+    let resp = request.send().await?;
 
     let status = resp.status().as_u16();
     if status >= 400 {
@@ -241,6 +235,11 @@ pub fn parse_sse_stream(
                 };
                 (event_type, event.data)
             })
-            .map_err(|e| ProxyError::StreamError(e.to_string()))
+            .map_err(|e| match e {
+                EventStreamError::Transport(e) => {
+                    ProxyError::StreamError(e.without_url().to_string())
+                }
+                e => ProxyError::StreamError(e.to_string()),
+            })
     })
 }

@@ -186,7 +186,7 @@ impl ProviderAdapter for GeminiAdapter {
 
         let resp = self.post(&url, &body).await?;
 
-        let gemini_resp: GeminiResponse = resp.json().await.map_err(ProxyError::HttpClientError)?;
+        let gemini_resp: GeminiResponse = resp.json().await?;
         Ok(gemini_to_openai_response(gemini_resp, model_id))
     }
 

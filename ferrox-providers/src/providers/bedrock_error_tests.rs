@@ -453,9 +453,49 @@ async fn credentials_that_cannot_be_loaded_are_unavailable() {
     let e = adapter.chat(&request(), MODEL).await.unwrap_err();
     assert!(
         matches!(&e, ProxyError::CredentialUnavailable { provider, message }
-            if provider == PROVIDER && message.contains("expired session")),
+            if provider == PROVIDER && !message.contains("expired session")),
         "{e:?}"
     );
+}
+
+/// An IAM denial names the operator's account and role.
+#[tokio::test]
+async fn aws_identifiers_stay_out_of_client_messages() {
+    let denial = "User: arn:aws:sts::123456789012:assumed-role/private-role/ferrox is not \
+                  authorized to perform: bedrock:InvokeModel on resource: \
+                  arn:aws:bedrock:us-east-1::foundation-model/m because no policy allows it";
+    let response = || bedrock_error(403, "AccessDeniedException", denial);
+    for e in [
+        chat_error(&upstream(response()).await).await,
+        stream_error(&upstream(response()).await).await,
+    ] {
+        assert_provider_error(&e, 403, "is not authorized to perform: bedrock:InvokeModel");
+        assert_provider_error(&e, 403, "req-42");
+        let text = e.to_string();
+        for private in ["arn:", "123456789012", "private-role"] {
+            assert!(!text.contains(private), "{private} in {text}");
+        }
+    }
+}
+
+#[test]
+fn redaction_removes_only_aws_identifiers() {
+    for (text, want) in [
+        (
+            "Too many requests, wait 30s.",
+            "Too many requests, wait 30s.",
+        ),
+        ("maximum is 200000 tokens", "maximum is 200000 tokens"),
+        ("role (arn:aws:iam::1:role/r).", "role ([redacted])."),
+        ("see arn:aws-us-gov:iam::1:role/r.", "see [redacted]."),
+        (
+            "account 123456789012 is not enabled",
+            "account [redacted] is not enabled",
+        ),
+        ("ümlaut learn: 1234567890123", "ümlaut learn: 1234567890123"),
+    ] {
+        assert_eq!(redact_aws_identifiers(text), want);
+    }
 }
 
 #[test]
@@ -465,7 +505,12 @@ fn failed_dispatch_is_a_retryable_502() {
         ConnectorError::other("something unexpected".into(), None),
     ] {
         match map(SdkError::dispatch_failure(failure)) {
-            ProxyError::ProviderError { status, .. } => assert_eq!(status, 502),
+            ProxyError::ProviderError {
+                status, message, ..
+            } => {
+                assert_eq!(status, 502);
+                assert_eq!(message, "could not connect to Bedrock");
+            }
             other => panic!("expected ProviderError 502, got {other:?}"),
         }
     }

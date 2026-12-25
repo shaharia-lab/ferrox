@@ -912,7 +912,46 @@ fn build_err(e: aws_smithy_types::error::operation::BuildError) -> ProxyError {
 
 /// An AWS SDK error as a `ProxyError` carrying the modeled Bedrock message.
 fn aws_err<E: std::error::Error + 'static>(e: E) -> ProxyError {
-    ProxyError::AwsError(error_chain(&e))
+    let message = error_chain(&e);
+    let redacted = redact_aws_identifiers(&message);
+    if redacted != message {
+        tracing::warn!(error = %message, "Bedrock stream failed");
+    }
+    ProxyError::AwsError(redacted)
+}
+
+/// `text` without the ARNs and account ids AWS puts into its messages (an IAM
+/// denial names the caller's role and account). Clients see these messages.
+fn redact_aws_identifiers(text: &str) -> String {
+    const REDACTED: &str = "[redacted]";
+    let is_arn_char = |c: char| c.is_ascii_alphanumeric() || "-_:/.*+=,@$<>".contains(c);
+
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let len = if rest.starts_with("arn:aws") {
+            let arn = rest.find(|c| !is_arn_char(c)).unwrap_or(rest.len());
+            // Punctuation after the ARN belongs to the sentence.
+            rest[..arn].trim_end_matches(['.', ',', ':']).len()
+        } else if c.is_ascii_digit() {
+            let digits = rest
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(rest.len());
+            if digits != 12 {
+                out.push_str(&rest[..digits]);
+                rest = &rest[digits..];
+                continue;
+            }
+            digits
+        } else {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        };
+        out.push_str(REDACTED);
+        rest = &rest[len..];
+    }
+    out
 }
 
 /// An error and its causes, outermost first.
@@ -969,9 +1008,13 @@ fn is_credentials_error(e: &(dyn std::error::Error + 'static)) -> bool {
 ///   a user error, stays a non-retryable [`ProxyError::AwsError`].
 ///
 /// The message is the error chain, so the modeled Bedrock message (e.g.
-/// `ThrottlingException: Too many requests`) reaches the client and the logs.
-/// It never holds the request. Errors inside a stream that has already started are not
-/// mapped here; they stay [`aws_err`].
+/// `ThrottlingException: Too many requests`) reaches the client, without
+/// [the operator's AWS identifiers](redact_aws_identifiers). A failure to
+/// connect or to load credentials describes only the operator's setup, so its
+/// text is replaced. Whatever is held back is logged, except for an unusable
+/// endpoint: the SDK's text for that quotes the request, which must reach
+/// neither the client nor the logs. Errors inside a stream that has already
+/// started are not mapped here; they stay [`aws_err`].
 fn sdk_err<E>(
     provider: &str,
     e: aws_sdk_bedrockruntime::error::SdkError<
@@ -984,43 +1027,52 @@ where
 {
     use aws_sdk_bedrockruntime::error::SdkError;
 
-    let mut message = error_chain(&e);
-    // What AWS support asks for. An unmodeled error already shows it.
-    if let Some(id) = e.request_id().filter(|id| !message.contains(id)) {
-        message = format!("{message} (request id {id})");
-    }
     // Searched for all the way down: with `assume_role`, the STS call that loads
     // the credentials uses the same region and endpoint, and fails first.
     if let Some(endpoint) = causes(&e).find(|c| is_endpoint_error(*c)) {
         // Only the root cause: the text of an invalid `endpoint_url`'s error
-        // quotes the whole request.
+        // quotes the whole request, so this comes before anything is logged.
         let root = causes(endpoint).last().unwrap_or(endpoint);
         return ProxyError::AwsError(format!(
             "no usable Bedrock endpoint, check aws.region and aws.endpoint_url: {root}"
         ));
     }
+    let full = error_chain(&e);
+    let mut message = redact_aws_identifiers(&full);
+    let log_full = || tracing::warn!(provider, error = %full, "Bedrock request failed");
+    if message != full {
+        log_full();
+    }
+    // What AWS support asks for. An unmodeled error already shows it.
+    if let Some(id) = e.request_id().filter(|id| !message.contains(id)) {
+        message = format!("{message} (request id {id})");
+    }
     if causes(&e).any(is_credentials_error) {
+        log_full();
         return ProxyError::CredentialUnavailable {
             provider: provider.to_string(),
-            message,
+            message: "AWS credentials could not be loaded".to_string(),
         };
     }
-    let provider_error = |status: u16| ProxyError::ProviderError {
+    let provider_error = |status: u16, message: String| ProxyError::ProviderError {
         provider: provider.to_string(),
         status,
-        message: message.clone(),
+        message,
     };
     match &e {
         SdkError::ServiceError(_) | SdkError::ResponseError(_) => {
             match e.raw_response().map_or(502, |r| r.status().as_u16()) {
                 408 => ProxyError::UpstreamTimeout(message),
-                status => provider_error(error_status(status)),
+                status => provider_error(error_status(status), message),
             }
         }
         SdkError::TimeoutError(_) => ProxyError::UpstreamTimeout(message),
         SdkError::DispatchFailure(f) if f.is_timeout() => ProxyError::UpstreamTimeout(message),
         SdkError::DispatchFailure(f) if f.is_user() => ProxyError::AwsError(message),
-        SdkError::DispatchFailure(_) => provider_error(502),
+        SdkError::DispatchFailure(_) => {
+            log_full();
+            provider_error(502, "could not connect to Bedrock".to_string())
+        }
         _ => ProxyError::AwsError(message),
     }
 }
