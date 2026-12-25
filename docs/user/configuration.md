@@ -340,7 +340,7 @@ trusted_issuers:
 |---|---|---|
 | `issuer` | yes | Expected `iss` claim value — must match exactly |
 | `jwks_uri` | yes | URL to fetch the JWKS public keys from |
-| `audience` | no | Expected `aud` claim value — omit to skip validation |
+| `audience` | no | Expected `aud` claim value. Tokens with another value, or without the claim, are rejected. Omit to skip validation |
 
 ### JWT claims
 

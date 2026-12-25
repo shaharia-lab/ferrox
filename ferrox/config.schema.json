@@ -489,7 +489,7 @@
         },
         "audience": {
           "type": "string",
-          "description": "Expected value of the JWT `aud` claim. Omit to skip audience validation."
+          "description": "Expected value of the JWT `aud` claim. Tokens with another value, or without the claim, are rejected. Omit to skip audience validation."
         }
       }
     },
