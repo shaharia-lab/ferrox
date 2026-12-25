@@ -98,6 +98,7 @@ fn assert_provider_error(e: &ProxyError, want_status: u16, want_in_message: &str
             provider,
             status,
             message,
+            ..
         } => {
             assert_eq!(provider, PROVIDER);
             assert_eq!(*status, want_status, "{message}");
@@ -152,6 +153,18 @@ async fn stream_service_errors_before_the_stream_starts_keep_their_status() {
         let server = upstream(bedrock_error(status, error_type, message)).await;
         let e = stream_error(&server).await;
         assert_provider_error(&e, status, message);
+    }
+}
+
+#[tokio::test]
+async fn retry_after_is_kept() {
+    let throttled = bedrock_error(429, "ThrottlingException", "slow down");
+    let server = upstream(throttled.insert_header("retry-after", "7")).await;
+    match chat_error(&server).await {
+        ProxyError::ProviderError { retry_after, .. } => {
+            assert_eq!(retry_after, Some(Duration::from_secs(7)));
+        }
+        other => panic!("expected ProviderError, got {other:?}"),
     }
 }
 

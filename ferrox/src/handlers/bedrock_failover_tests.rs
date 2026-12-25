@@ -144,6 +144,7 @@ async fn client_errors_are_returned_to_the_client() {
             provider,
             status,
             message,
+            ..
         } => {
             assert_eq!(provider, "bedrock-primary");
             assert_eq!(status, 400);

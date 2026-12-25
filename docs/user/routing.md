@@ -205,6 +205,8 @@ defaults:
     jitter: true
 ```
 
+When a provider's error has a `Retry-After` header, Ferrox respects it. It waits at least that long before the next attempt. If the header asks for longer than `max_backoff_ms`, Ferrox does not retry that target and moves on to the fallback chain at once.
+
 ### Retryable errors
 
 | Error | Retried on the same target? | Fails over? |

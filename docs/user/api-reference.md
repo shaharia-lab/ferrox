@@ -196,6 +196,8 @@ All errors use OpenAI error format:
 | 503 | `credential_unavailable` | Ferrox could not obtain a [federated token](providers.md#workload-identity-federation) or AWS credentials for the provider, and the model has no fallback. Once the circuit breaker opens, requests get a `502` instead |
 | 504 | `upstream_timeout` | Provider did not respond in time |
 
+When a provider's own error is returned and it had a `Retry-After` header, the response has one too, in seconds. This applies to `/v1/chat/completions`, `/v1/responses` and `/anthropic/v1/messages`.
+
 ---
 
 ## POST /v1/responses

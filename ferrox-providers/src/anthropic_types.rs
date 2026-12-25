@@ -2740,6 +2740,7 @@ mod tests {
                     provider: "anthropic".to_string(),
                     status: 503,
                     message: "overloaded".to_string(),
+                    retry_after: None,
                 },
                 ProxyError::ConfigError("bad config".to_string()),
             ];

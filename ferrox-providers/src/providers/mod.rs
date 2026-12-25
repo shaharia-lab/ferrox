@@ -22,7 +22,12 @@ mod stream_limits;
 
 use std::collections::HashMap;
 use std::sync::Arc;
-#[cfg(any(feature = "anthropic", feature = "gemini", feature = "openai"))]
+#[cfg(any(
+    feature = "anthropic",
+    feature = "bedrock",
+    feature = "gemini",
+    feature = "openai"
+))]
 use std::time::Duration;
 
 use anyhow::Context;
@@ -217,8 +222,9 @@ async fn send_checked(
 }
 
 /// `resp`, or for an HTTP error status a [`ProxyError::ProviderError`] carrying
-/// the upstream's body: what arrived of it within `idle`, since the status is
-/// known and a provider that stalls must not hold the request.
+/// the upstream's `Retry-After` and body: what arrived of it within `idle`,
+/// since the status is known and a provider that stalls must not hold the
+/// request.
 #[cfg(any(feature = "anthropic", feature = "gemini", feature = "openai"))]
 async fn check_status(
     provider: &str,
@@ -229,6 +235,10 @@ async fn check_status(
     if status < 400 {
         return Ok(resp);
     }
+    let retry_after = resp
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| parse_retry_after(v.to_str().ok()?));
     let mut body = Vec::new();
     // Neither a timeout nor a broken connection hides the status.
     let _ = stream_limits::next_within(idle, async {
@@ -241,7 +251,26 @@ async fn check_status(
         provider: provider.to_string(),
         status,
         message: String::from_utf8_lossy(&body).into_owned(),
+        retry_after,
     })
+}
+
+/// A `Retry-After` value: a number of seconds or an HTTP date, which in the
+/// past means no wait. `None` when it is neither.
+#[cfg(any(
+    feature = "anthropic",
+    feature = "bedrock",
+    feature = "gemini",
+    feature = "openai"
+))]
+fn parse_retry_after(value: &str) -> Option<Duration> {
+    let value = value.trim();
+    if let Ok(secs) = value.parse() {
+        return Some(Duration::from_secs(secs));
+    }
+    let until = chrono::DateTime::parse_from_rfc2822(value).ok()?;
+    let wait = until.signed_duration_since(chrono::Utc::now());
+    Some(wait.to_std().unwrap_or_default())
 }
 
 /// Parse a raw byte stream from an HTTP response into `(event_type, data)` pairs.
@@ -295,4 +324,62 @@ fn parse_sse(
                 e => ProxyError::StreamError(e.to_string()),
             })
     })
+}
+
+#[cfg(all(
+    test,
+    feature = "anthropic",
+    feature = "bedrock",
+    feature = "gemini",
+    feature = "openai"
+))]
+mod retry_after_tests {
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
+
+    use super::*;
+
+    #[test]
+    fn retry_after_is_seconds_or_a_date() {
+        assert_eq!(parse_retry_after(" 30 "), Some(Duration::from_secs(30)));
+        assert_eq!(parse_retry_after("0"), Some(Duration::ZERO));
+        assert_eq!(
+            parse_retry_after("Sun, 06 Nov 1994 08:49:37 GMT"),
+            Some(Duration::ZERO)
+        );
+        let in_an_hour = chrono::Utc::now() + chrono::Duration::hours(1);
+        let date = in_an_hour.format("%a, %d %b %Y %H:%M:%S GMT").to_string();
+        let wait = parse_retry_after(&date).unwrap().as_secs();
+        assert!((3500..=3600).contains(&wait), "{date}: {wait}");
+        for invalid in ["", "-1", "1.5", "soon"] {
+            assert_eq!(parse_retry_after(invalid), None, "{invalid:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn every_http_adapter_keeps_retry_after() {
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "7"))
+            .mount(&server)
+            .await;
+        let request = serde_json::from_value(serde_json::json!({
+            "model": "m", "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .unwrap();
+        for kind in ["anthropic", "gemini", "openai"] {
+            let config = serde_json::from_value(serde_json::json!({
+                "name": kind, "type": kind, "api_key": "k", "base_url": server.uri()
+            }))
+            .unwrap();
+            let registry = build_registry(&[config], &DefaultsConfig::default())
+                .await
+                .unwrap();
+            match registry[kind].chat(&request, "m").await {
+                Err(ProxyError::ProviderError { retry_after, .. }) => {
+                    assert_eq!(retry_after, Some(Duration::from_secs(7)), "{kind}");
+                }
+                other => panic!("{kind}: {other:?}"),
+            }
+        }
+    }
 }

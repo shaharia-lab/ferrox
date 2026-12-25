@@ -1050,6 +1050,7 @@ mod tests {
                     provider: "x".into(),
                     status: 429,
                     message: "x".into(),
+                    retry_after: None,
                 },
                 429,
                 "provider_error",

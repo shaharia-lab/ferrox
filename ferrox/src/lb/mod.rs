@@ -206,6 +206,7 @@ pub(crate) mod test_support {
                 provider: self.name.clone(),
                 status,
                 message: "stub".to_string(),
+                retry_after: None,
             })
         }
     }
