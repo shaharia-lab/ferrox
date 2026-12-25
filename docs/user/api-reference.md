@@ -399,8 +399,8 @@ Optional header: `x-ferrox-classifier: skip` (see [Classifier headers](#classifi
 | `temperature` | float | no | Sampling temperature. Sent unchanged to a `type: anthropic` provider, which rejects it for Claude 4.7+; on Bedrock [Ferrox drops it](#sampling-parameters-on-claude-models) |
 | `top_p` | float | no | Nucleus sampling. Same as `temperature` |
 | `stop_sequences` | array | no | Stop sequences |
-| `metadata` | object | no | Accepted but not forwarded |
-| `top_k` | integer | no | Accepted but not forwarded |
+| `metadata` | object | no | Sent unchanged to a `type: anthropic` provider. `metadata.user_id` goes to OpenAI-compatible providers as `user`; other providers do not get it |
+| `top_k` | integer | no | Sent unchanged to `type: anthropic` (Claude 4.7+ rejects it) and OpenAI-compatible providers; other providers do not get it |
 
 ### Non-streaming response
 
