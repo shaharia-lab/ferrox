@@ -72,6 +72,7 @@ jobs:
         with:
           bin: ferrox
           manifest-path: ferrox/Cargo.toml
+          locked: true
           target: ${{ matrix.target }}
           checksum: sha256
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -80,6 +81,7 @@ jobs:
         with:
           bin: ferrox-cp
           manifest-path: ferrox-cp/Cargo.toml
+          locked: true
           target: ${{ matrix.target }}
           checksum: sha256
           token: ${{ secrets.GITHUB_TOKEN }}
