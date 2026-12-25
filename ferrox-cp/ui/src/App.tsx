@@ -5,6 +5,7 @@ import Login from './pages/Login'
 import Dashboard from './pages/Dashboard'
 import Clients from './pages/Clients'
 import ClientDetail from './pages/ClientDetail'
+import Partners from './pages/Partners'
 import SigningKeys from './pages/SigningKeys'
 import AuditLog from './pages/AuditLog'
 import { getAdminKey } from './api'
@@ -22,6 +23,7 @@ export default function App() {
         <Route path="/" element={<Dashboard />} />
         <Route path="/clients" element={<Clients />} />
         <Route path="/clients/:id" element={<ClientDetail />} />
+        <Route path="/partners" element={<Partners />} />
         <Route path="/signing-keys" element={<SigningKeys />} />
         <Route path="/audit" element={<AuditLog />} />
         <Route path="*" element={<Navigate to="/" replace />} />

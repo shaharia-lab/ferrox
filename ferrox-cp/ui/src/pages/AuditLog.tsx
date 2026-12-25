@@ -5,6 +5,7 @@ import { api, type AuditEntry, type Client } from '../api'
 import { Card } from '../components/ui/Card'
 import Input from '../components/ui/Input'
 import Label from '../components/ui/Label'
+import Select from '../components/ui/Select'
 
 const EVENT_TYPES = [
   { value: '', label: 'All events' },
@@ -14,6 +15,9 @@ const EVENT_TYPES = [
   { value: 'client_reactivated', label: 'Client reactivated' },
   { value: 'budget_exceeded', label: 'Budget exceeded' },
   { value: 'key_rotated', label: 'Key rotated' },
+  { value: 'federated_issuer_created', label: 'Partner created' },
+  { value: 'federated_issuer_updated', label: 'Partner updated' },
+  { value: 'federated_issuer_deleted', label: 'Partner deleted' },
 ]
 
 function fmtDate(iso: string) {
@@ -78,11 +82,10 @@ export default function AuditLog() {
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="space-y-1.5">
           <Label htmlFor="f-client">Client</Label>
-          <select
+          <Select
             id="f-client"
             value={clientId}
             onChange={(e) => setClientId(e.target.value)}
-            className="block w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 bg-white"
           >
             <option value="">All clients</option>
             {clients.data?.map((c) => (
@@ -90,22 +93,21 @@ export default function AuditLog() {
                 {c.name}
               </option>
             ))}
-          </select>
+          </Select>
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="f-event">Event type</Label>
-          <select
+          <Select
             id="f-event"
             value={event}
             onChange={(e) => setEvent(e.target.value)}
-            className="block w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 bg-white"
           >
             {EVENT_TYPES.map((t) => (
               <option key={t.value} value={t.value}>
                 {t.label}
               </option>
             ))}
-          </select>
+          </Select>
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="f-since">Since</Label>

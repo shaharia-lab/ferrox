@@ -32,10 +32,20 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   })
   if (!res.ok) {
     const body = await res.text()
-    throw new ApiError(res.status, body)
+    throw new ApiError(res.status, errorMessage(body))
   }
   if (res.status === 204) return undefined as T
   return res.json() as Promise<T>
+}
+
+/** The `message` of an API error, or the whole body if it has none. */
+function errorMessage(body: string): string {
+  try {
+    const { message } = JSON.parse(body) as { message?: unknown }
+    return typeof message === 'string' ? message : body
+  } catch {
+    return body
+  }
 }
 
 export class ApiError extends Error {
@@ -123,6 +133,23 @@ export interface AuditEntry {
   created_at: string
 }
 
+export interface CreateFederatedIssuerRequest {
+  name: string
+  issuer: string
+  jwks_uri: string
+  audience: string
+  algorithms: string[]
+  allowed_subjects: string[]
+  client_id: string
+  enabled: boolean
+}
+
+export interface FederatedIssuer extends CreateFederatedIssuerRequest {
+  id: string
+  created_at: string
+  updated_at: string
+}
+
 // ── API calls ─────────────────────────────────────────────────────────────────
 
 export const api = {
@@ -155,6 +182,22 @@ export const api = {
       }),
     reactivate: (id: string) =>
       request<void>(`/api/clients/${id}/reactivate`, { method: 'POST' }),
+  },
+  federatedIssuers: {
+    list: (limit = 100, offset = 0) =>
+      request<FederatedIssuer[]>(`/api/federated-issuers?limit=${limit}&offset=${offset}`),
+    create: (body: CreateFederatedIssuerRequest) =>
+      request<FederatedIssuer>('/api/federated-issuers', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    update: (id: string, body: Partial<CreateFederatedIssuerRequest>) =>
+      request<FederatedIssuer>(`/api/federated-issuers/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }),
+    delete: (id: string) =>
+      request<void>(`/api/federated-issuers/${id}`, { method: 'DELETE' }),
   },
   signingKeys: {
     list: () => request<SigningKey[]>('/api/signing-keys'),
