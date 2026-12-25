@@ -105,7 +105,8 @@ if redis.call('TTL', key) == -1 then
 end
 if allowed then return 0 end
 if reserve > budget then return -1 end
-return redis.call('PTTL', key)
+-- PTTL can be 0 just before the key expires, which would mean "allowed".
+return math.max(1, redis.call('PTTL', key))
 "#;
 
 /// Lua script for reconciliation: adjusts the counter by a delta.
