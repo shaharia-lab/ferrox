@@ -11,6 +11,8 @@ const EVENT_TYPES = [
   { value: 'token_issued', label: 'Token issued' },
   { value: 'client_created', label: 'Client created' },
   { value: 'client_revoked', label: 'Client revoked' },
+  { value: 'client_reactivated', label: 'Client reactivated' },
+  { value: 'budget_exceeded', label: 'Budget exceeded' },
   { value: 'key_rotated', label: 'Key rotated' },
 ]
 

@@ -1117,7 +1117,7 @@
           },
           "event": {
             "type": "string",
-            "description": "Event type: `token_issued`, `client_created`, `client_revoked`,\n`key_rotated`, `budget_exceeded`, or any other recorded string.",
+            "description": "Event type: `token_issued`, `client_created`, `client_revoked`,\n`client_reactivated`, `key_rotated`, `budget_exceeded`, or any other\nrecorded string.",
             "example": "token_issued"
           },
           "id": {
@@ -1142,7 +1142,8 @@
           "burst",
           "token_ttl_seconds",
           "active",
-          "created_at"
+          "created_at",
+          "revoked_for_budget"
         ],
         "properties": {
           "active": {
@@ -1187,6 +1188,10 @@
             "type": "string",
             "format": "date-time",
             "nullable": true
+          },
+          "revoked_for_budget": {
+            "type": "boolean",
+            "description": "Revoked for going over its token budget. The client becomes active again\nonce it is within its budget, for example when the next period starts."
           },
           "rpm": {
             "type": "integer",

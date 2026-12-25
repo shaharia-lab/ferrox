@@ -57,6 +57,7 @@ export interface Client {
   active: boolean
   created_at: string
   revoked_at?: string
+  revoked_for_budget: boolean
   token_budget?: number
   budget_period?: string
   budget_reset_at?: string

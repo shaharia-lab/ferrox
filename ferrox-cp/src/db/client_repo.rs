@@ -47,7 +47,8 @@ impl<'a> ClientRepository<'a> {
                 id, name, description, key_prefix, api_key_hash,
                 allowed_models, rpm, burst, token_ttl_seconds,
                 active, created_at, revoked_at,
-                token_budget, budget_period, budget_reset_at, budget_anchor_at
+                token_budget, budget_period, budget_reset_at, budget_anchor_at,
+                budget_revoked_at
             "#,
         )
         .bind(name)
@@ -80,7 +81,8 @@ impl<'a> ClientRepository<'a> {
             SELECT id, name, description, key_prefix, api_key_hash,
                    allowed_models, rpm, burst, token_ttl_seconds,
                    active, created_at, revoked_at,
-                token_budget, budget_period, budget_reset_at, budget_anchor_at
+                token_budget, budget_period, budget_reset_at, budget_anchor_at,
+                budget_revoked_at
             FROM clients
             WHERE id = $1
             "#,
@@ -103,7 +105,8 @@ impl<'a> ClientRepository<'a> {
             SELECT id, name, description, key_prefix, api_key_hash,
                    allowed_models, rpm, burst, token_ttl_seconds,
                    active, created_at, revoked_at,
-                token_budget, budget_period, budget_reset_at, budget_anchor_at
+                token_budget, budget_period, budget_reset_at, budget_anchor_at,
+                budget_revoked_at
             FROM clients
             WHERE active = true
               AND key_prefix = $1
@@ -123,7 +126,8 @@ impl<'a> ClientRepository<'a> {
             SELECT id, name, description, key_prefix, api_key_hash,
                    allowed_models, rpm, burst, token_ttl_seconds,
                    active, created_at, revoked_at,
-                token_budget, budget_period, budget_reset_at, budget_anchor_at
+                token_budget, budget_period, budget_reset_at, budget_anchor_at,
+                budget_revoked_at
             FROM clients
             ORDER BY created_at ASC
             LIMIT $1 OFFSET $2
@@ -137,12 +141,15 @@ impl<'a> ClientRepository<'a> {
     }
 
     /// Soft-delete a client by setting `active = false` and stamping `revoked_at`.
+    ///
+    /// This also works on a client that the budget checker has revoked: it then
+    /// no longer becomes active again by itself.
     pub async fn revoke(&self, id: Uuid) -> Result<(), RepoError> {
         let rows = sqlx::query(
             r#"
             UPDATE clients
-            SET active = false, revoked_at = now()
-            WHERE id = $1 AND active = true
+            SET active = false, revoked_at = now(), budget_revoked_at = NULL
+            WHERE id = $1 AND (active = true OR budget_revoked_at = revoked_at)
             "#,
         )
         .bind(id)
@@ -156,6 +163,50 @@ impl<'a> ClientRepository<'a> {
         } else {
             Ok(())
         }
+    }
+
+    /// Revoke an active client until it is within its budget again. Returns
+    /// whether it was active.
+    pub async fn revoke_for_budget(&self, id: Uuid) -> Result<bool, RepoError> {
+        let result = sqlx::query(
+            r#"
+            UPDATE clients
+            SET active = false, revoked_at = now(), budget_revoked_at = now()
+            WHERE id = $1 AND active = true
+            "#,
+        )
+        .bind(id)
+        .execute(self.db)
+        .await
+        .map_err(RepoError::Database)?;
+
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// Re-activate the clients that were revoked for their budget and are within
+    /// it again: a new period has started, or the budget was raised or removed.
+    /// Returns their ids.
+    pub async fn reactivate_within_budget(&self) -> Result<Vec<Uuid>, RepoError> {
+        sqlx::query_scalar(
+            r#"
+            UPDATE clients c
+            SET active = true, revoked_at = NULL, budget_revoked_at = NULL
+            WHERE c.active = false
+              AND c.budget_revoked_at = c.revoked_at
+              AND (
+                  c.token_budget IS NULL
+                  OR c.token_budget > (
+                      SELECT COALESCE(SUM(u.total_tokens::bigint), 0)
+                      FROM usage_log u
+                      WHERE u.client_id = c.id AND u.created_at >= c.budget_reset_at
+                  )
+              )
+            RETURNING c.id
+            "#,
+        )
+        .fetch_all(self.db)
+        .await
+        .map_err(RepoError::Database)
     }
 
     /// Count clients with `active = true`.
@@ -199,7 +250,8 @@ impl<'a> ClientRepository<'a> {
             RETURNING id, name, description, key_prefix, api_key_hash,
                       allowed_models, rpm, burst, token_ttl_seconds,
                       active, created_at, revoked_at,
-                      token_budget, budget_period, budget_reset_at, budget_anchor_at
+                      token_budget, budget_period, budget_reset_at, budget_anchor_at,
+                budget_revoked_at
             "#,
         )
         .bind(id)
@@ -218,7 +270,7 @@ impl<'a> ClientRepository<'a> {
         let rows = sqlx::query(
             r#"
             UPDATE clients
-            SET active = true, revoked_at = NULL,
+            SET active = true, revoked_at = NULL, budget_revoked_at = NULL,
                 budget_reset_at = date_trunc('second', now()),
                 budget_anchor_at = date_trunc('second', now())
             WHERE id = $1 AND active = false
@@ -262,8 +314,9 @@ impl<'a> ClientRepository<'a> {
         Ok(rows)
     }
 
-    /// Move `budget_reset_at` to the start of the current period for active
-    /// clients whose period has ended by `now`. Returns how many there were.
+    /// Move `budget_reset_at` to the start of the current period for clients
+    /// whose period has ended by `now`, if they are active or revoked for their
+    /// budget. Returns how many there were.
     pub async fn reset_expired_budgets(&self, now: DateTime<Utc>) -> Result<u64, RepoError> {
         // A control plane from before `budget_anchor_at` leaves it empty.
         let clients: Vec<(Uuid, String, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
@@ -271,7 +324,7 @@ impl<'a> ClientRepository<'a> {
             SELECT id, budget_period, budget_reset_at,
                    COALESCE(budget_anchor_at, date_trunc('second', budget_reset_at))
             FROM clients
-            WHERE active = true
+            WHERE (active = true OR budget_revoked_at = revoked_at)
               AND token_budget IS NOT NULL
               AND budget_reset_at IS NOT NULL
               AND budget_period IS NOT NULL
@@ -737,5 +790,105 @@ mod tests {
                 .unwrap();
         let start = Some(at("2025-03-01T00:00:00Z"));
         assert_eq!(rows, [(start, start), (None, None)]);
+    }
+
+    /// Record `tokens` used by the client at `time`.
+    async fn use_tokens(pool: &sqlx::PgPool, id: Uuid, tokens: i32, time: &str) {
+        sqlx::query(
+            "INSERT INTO usage_log (client_id, request_id, model, provider, prompt_tokens, \
+             completion_tokens, total_tokens, created_at) VALUES ($1, 'r', 'm', 'p', $2, 0, $2, $3)",
+        )
+        .bind(id)
+        .bind(tokens)
+        .bind(at(time))
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// A client with a daily budget of 1000 from 1 March, used up and revoked.
+    async fn over_budget_client(pool: &sqlx::PgPool) -> Uuid {
+        let repo = ClientRepository::new(pool);
+        let id = budget_client(&repo, "daily").await.id;
+        start_budget_at(pool, at("2025-03-01T00:00:00Z")).await;
+        use_tokens(pool, id, 1000, "2025-03-01T10:00:00Z").await;
+        assert_eq!(repo.find_over_budget().await.unwrap().len(), 1);
+        assert!(repo.revoke_for_budget(id).await.unwrap());
+        id
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    async fn a_client_over_budget_returns_in_the_next_period(pool: sqlx::PgPool) {
+        let repo = ClientRepository::new(&pool);
+        let id = over_budget_client(&pool).await;
+        assert!(!repo.revoke_for_budget(id).await.unwrap(), "already done");
+        assert!(
+            repo.find_by_id(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_revoked_for_budget()
+        );
+
+        let end = at("2025-03-01T23:59:59Z");
+        assert_eq!(repo.reset_expired_budgets(end).await.unwrap(), 0);
+        assert!(repo.reactivate_within_budget().await.unwrap().is_empty());
+
+        let next = at("2025-03-02T00:00:00Z");
+        assert_eq!(repo.reset_expired_budgets(next).await.unwrap(), 1);
+        assert_eq!(repo.reactivate_within_budget().await.unwrap(), [id]);
+        let client = repo.find_by_id(id).await.unwrap().unwrap();
+        assert!(client.active && client.revoked_at.is_none());
+        assert!(!client.is_revoked_for_budget());
+        // The anchor stays, so the gateway counts the same periods.
+        assert_eq!(client.budget_anchor_at, Some(at("2025-03-01T00:00:00Z")));
+        assert_eq!(client.budget_reset_at, Some(next));
+        assert!(repo.find_over_budget().await.unwrap().is_empty());
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    async fn a_raised_or_removed_budget_ends_the_revocation(pool: sqlx::PgPool) {
+        let repo = ClientRepository::new(&pool);
+        let id = over_budget_client(&pool).await;
+        for (budget, period, back) in [
+            (Some(1000), Some("daily"), false),
+            (Some(1001), Some("daily"), true),
+            (None, None, true),
+        ] {
+            repo.update_budget(id, budget, period).await.unwrap();
+            let reactivated = repo.reactivate_within_budget().await.unwrap();
+            assert_eq!(!reactivated.is_empty(), back, "{budget:?}");
+            if back {
+                assert!(repo.revoke_for_budget(id).await.unwrap());
+            }
+        }
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    async fn a_client_revoked_by_an_admin_stays_revoked(pool: sqlx::PgPool) {
+        let repo = ClientRepository::new(&pool);
+        let id = over_budget_client(&pool).await;
+        // An admin revokes it too.
+        repo.revoke(id).await.unwrap();
+        assert!(repo.revoke(id).await.is_err(), "already done");
+        repo.update_budget(id, None, None).await.unwrap();
+        assert!(repo.reactivate_within_budget().await.unwrap().is_empty());
+
+        // The same with an older control plane, which leaves `budget_revoked_at`.
+        repo.reactivate(id).await.unwrap();
+        assert!(repo.revoke_for_budget(id).await.unwrap());
+        sqlx::query("UPDATE clients SET revoked_at = revoked_at + INTERVAL '1 second'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(repo.reactivate_within_budget().await.unwrap().is_empty());
+        assert!(
+            !repo
+                .find_by_id(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_revoked_for_budget()
+        );
     }
 }

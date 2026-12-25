@@ -143,7 +143,7 @@ Four tables form the persistence model:
 |---|---|
 | `clients` | API client registrations — name, bcrypt-hashed key, allowed models, rate-limit settings, token budget |
 | `signing_keys` | RS256 keypairs — private key is AES-256-GCM encrypted at rest; public key is DER-encoded SubjectPublicKeyInfo |
-| `audit_log` | Append-only event log — `client_created`, `token_issued`, `key_rotated`, `client_revoked`, `budget_exceeded` |
+| `audit_log` | Append-only event log — `client_created`, `token_issued`, `key_rotated`, `client_revoked`, `client_reactivated`, `budget_exceeded` |
 | `usage_log` | Per-request token usage records written by the gateway — client, model, provider, prompt/completion tokens, latency |
 
 Migrations are embedded in the binary at compile time via `sqlx::migrate!("./migrations")` and applied at startup. The `MIGRATOR` static is `pub` so integration tests can reference it with `#[sqlx::test(migrator = "crate::MIGRATOR")]`.
@@ -155,7 +155,7 @@ Each table has a typed repository struct (`ClientRepository`, `SigningKeyReposit
 ```
 ferrox-cp/src/
   main.rs             startup, MIGRATOR static, axum router wiring, background tasks
-  budget.rs           periodic budget checker (revokes over-budget clients every 60s)
+  budget.rs           periodic budget checker (every 60s: revokes over-budget clients, brings back those within budget)
   config.rs           CpConfig loaded from env vars
   state.rs            CpState (db pool + config, Arc-wrapped)
   ui.rs               SPA handler: include_dir! embedding + MIME-typed serving
@@ -188,6 +188,7 @@ ferrox-cp/migrations/
   20240004000000_usage_log_cache_tokens.sql
   20240005000000_usage_log_classifier.sql
   20240006000000_budget_anchor.sql
+  20240007000000_budget_revoked.sql
 
 ferrox-cp/ui/       React SPA (Vite + TypeScript + Tailwind)
   src/

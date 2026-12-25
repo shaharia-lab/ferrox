@@ -10,7 +10,7 @@ import {
 } from '../api'
 import { Card } from '../components/ui/Card'
 import Button from '../components/ui/Button'
-import Badge from '../components/ui/Badge'
+import ClientStatus from '../components/ClientStatus'
 import Dialog from '../components/ui/Dialog'
 import Input from '../components/ui/Input'
 import Label from '../components/ui/Label'
@@ -295,12 +295,10 @@ export default function Clients() {
                       {fmtDate(c.created_at)}
                     </td>
                     <td className="px-6 py-3">
-                      <Badge variant={c.active ? 'green' : 'red'}>
-                        {c.active ? 'active' : 'revoked'}
-                      </Badge>
+                      <ClientStatus client={c} />
                     </td>
                     <td className="px-6 py-3 text-right">
-                      {c.active && (
+                      {(c.active || c.revoked_for_budget) && (
                         <Button
                           variant="ghost"
                           size="sm"

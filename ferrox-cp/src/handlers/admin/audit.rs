@@ -61,6 +61,7 @@ pub async fn list_audit(
         "token_issued" => AuditEvent::TokenIssued,
         "client_created" => AuditEvent::ClientCreated,
         "client_revoked" => AuditEvent::ClientRevoked,
+        "client_reactivated" => AuditEvent::ClientReactivated,
         "key_rotated" => AuditEvent::KeyRotated,
         other => AuditEvent::Other(other.to_string()),
     });

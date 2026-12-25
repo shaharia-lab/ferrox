@@ -142,6 +142,9 @@ pub struct ClientResponse {
     pub active: bool,
     pub created_at: DateTime<Utc>,
     pub revoked_at: Option<DateTime<Utc>>,
+    /// Revoked for going over its token budget. The client becomes active again
+    /// once it is within its budget, for example when the next period starts.
+    pub revoked_for_budget: bool,
     pub token_budget: Option<i64>,
     #[schema(pattern = "^(daily|monthly)$")]
     pub budget_period: Option<String>,
@@ -559,6 +562,15 @@ pub async fn reactivate_client(
         }
     })?;
 
+    // Audit log — non-fatal.
+    let audit_meta = serde_json::json!({ "client_id": id });
+    if let Err(e) = AuditRepository::new(&state.db)
+        .record(Some(id), &AuditEvent::ClientReactivated, Some(&audit_meta))
+        .await
+    {
+        error!(error = %e, "failed to write client_reactivated audit entry");
+    }
+
     info!(client_id = %id, "client reactivated");
     Ok(StatusCode::NO_CONTENT)
 }
@@ -637,6 +649,7 @@ pub async fn client_usage_details(
 
 fn client_to_response(c: crate::db::models::Client) -> ClientResponse {
     ClientResponse {
+        revoked_for_budget: c.is_revoked_for_budget(),
         id: c.id,
         name: c.name,
         description: c.description,

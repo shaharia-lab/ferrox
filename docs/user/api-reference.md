@@ -771,4 +771,4 @@ Returns the updated client object. `budget_period` must be `"daily"` or `"monthl
 
 Re-activate a revoked client and reset its budget period. Returns `204 No Content`.
 
-Use this after a client was revoked for exceeding its token budget. A new budget period starts now. The client needs a new token to use it: tokens issued before still belong to the old period.
+A client that was revoked for exceeding its token budget (`revoked_for_budget` is `true`) becomes active again by itself once it is within its budget. Use this to bring it back earlier, or for a client that was revoked by hand. A new budget period starts now. The client needs a new token to use it: tokens issued before still belong to the old period.
