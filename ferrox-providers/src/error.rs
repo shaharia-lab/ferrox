@@ -30,11 +30,19 @@ pub enum ProxyError {
     #[error("Model not found: {0}")]
     ModelNotFound(String),
 
-    #[error("Rate limited: {0}")]
-    RateLimited(String),
+    #[error("Rate limited: {message}")]
+    RateLimited {
+        message: String,
+        /// How long until a request can succeed again, if known.
+        retry_after: Option<Duration>,
+    },
 
-    #[error("Budget exceeded: {0}")]
-    BudgetExceeded(String),
+    #[error("Budget exceeded: {message}")]
+    BudgetExceeded {
+        message: String,
+        /// How long until the budget resets, if known.
+        retry_after: Option<Duration>,
+    },
 
     #[error("Circuit open: {0}")]
     CircuitOpen(String),
@@ -133,8 +141,8 @@ pub fn openai_error_body(e: &ProxyError) -> (u16, serde_json::Value) {
             (400, "invalid_request_error", message.clone())
         }
         ProxyError::ModelNotFound(msg) => (404, "model_not_found", msg.clone()),
-        ProxyError::RateLimited(msg) => (429, "rate_limited", msg.clone()),
-        ProxyError::BudgetExceeded(msg) => (429, "budget_exceeded", msg.clone()),
+        ProxyError::RateLimited { message, .. } => (429, "rate_limited", message.clone()),
+        ProxyError::BudgetExceeded { message, .. } => (429, "budget_exceeded", message.clone()),
         ProxyError::CircuitOpen(msg) => (502, "circuit_open", msg.clone()),
         ProxyError::ProviderError {
             status, message, ..
@@ -193,6 +201,14 @@ pub fn retry_after_secs(e: &ProxyError) -> Option<u64> {
         ProxyError::ProviderError {
             retry_after: Some(wait),
             ..
+        }
+        | ProxyError::RateLimited {
+            retry_after: Some(wait),
+            ..
+        }
+        | ProxyError::BudgetExceeded {
+            retry_after: Some(wait),
+            ..
         } => Some(wait.as_secs() + u64::from(wait.subsec_nanos() > 0)),
         _ => None,
     }
@@ -231,9 +247,8 @@ pub fn anthropic_error_body(e: &ProxyError) -> (u16, serde_json::Value) {
             (400, "invalid_request_error", message.clone())
         }
         ProxyError::ModelNotFound(msg) => (404, "not_found_error", msg.clone()),
-        ProxyError::RateLimited(msg) | ProxyError::BudgetExceeded(msg) => {
-            (429, "rate_limit_error", msg.clone())
-        }
+        ProxyError::RateLimited { message: msg, .. }
+        | ProxyError::BudgetExceeded { message: msg, .. } => (429, "rate_limit_error", msg.clone()),
         // 529 is Anthropic's "overloaded" status; 502 is the closest standard code.
         ProxyError::CircuitOpen(msg) => (502, "overloaded_error", msg.clone()),
         ProxyError::ProviderError {
@@ -381,9 +396,19 @@ mod body_tests {
                 404,
                 "model_not_found",
             ),
-            (ProxyError::RateLimited("r".into()), 429, "rate_limited"),
             (
-                ProxyError::BudgetExceeded("b".into()),
+                ProxyError::RateLimited {
+                    message: "r".into(),
+                    retry_after: None,
+                },
+                429,
+                "rate_limited",
+            ),
+            (
+                ProxyError::BudgetExceeded {
+                    message: "b".into(),
+                    retry_after: None,
+                },
                 429,
                 "budget_exceeded",
             ),
@@ -488,9 +513,19 @@ mod body_tests {
                 404,
                 "not_found_error",
             ),
-            (ProxyError::RateLimited("r".into()), 429, "rate_limit_error"),
             (
-                ProxyError::BudgetExceeded("b".into()),
+                ProxyError::RateLimited {
+                    message: "r".into(),
+                    retry_after: None,
+                },
+                429,
+                "rate_limit_error",
+            ),
+            (
+                ProxyError::BudgetExceeded {
+                    message: "b".into(),
+                    retry_after: None,
+                },
                 429,
                 "rate_limit_error",
             ),
@@ -568,8 +603,21 @@ mod body_tests {
         };
         assert_eq!(retry_after_secs(&with(None)), None);
         for (millis, want) in [(0, 0), (1, 1), (2000, 2), (2001, 3)] {
-            let e = with(Some(Duration::from_millis(millis)));
-            assert_eq!(retry_after_secs(&e), Some(want), "{millis}ms");
+            let retry_after = Some(Duration::from_millis(millis));
+            let message = String::new();
+            for e in [
+                with(retry_after),
+                ProxyError::RateLimited {
+                    message: message.clone(),
+                    retry_after,
+                },
+                ProxyError::BudgetExceeded {
+                    message,
+                    retry_after,
+                },
+            ] {
+                assert_eq!(retry_after_secs(&e), Some(want), "{e:?}");
+            }
         }
     }
 
@@ -718,7 +766,11 @@ mod tests {
 
     #[tokio::test]
     async fn rate_limited_is_429() {
-        let (status, json) = response_parts(ProxyError::RateLimited("slow down".into())).await;
+        let (status, json) = response_parts(ProxyError::RateLimited {
+            message: "slow down".into(),
+            retry_after: None,
+        })
+        .await;
         assert_eq!(status, 429);
         assert_eq!(json["error"]["type"], "rate_limited");
     }

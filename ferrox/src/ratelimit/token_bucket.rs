@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const NANOS_PER_MINUTE: u64 = 60_000_000_000;
 /// Used tokens are carried over to a new limit in billionths of a token.
@@ -108,21 +108,22 @@ impl TokenBucket {
 
     /// Attempt to consume one token.
     ///
-    /// Returns `true` if the request is allowed, `false` if rate-limited.
-    pub fn try_consume(&self) -> bool {
+    /// If there is none, the error is the time until there is one, or `None` if
+    /// the limit allows no requests at all.
+    pub fn try_consume(&self) -> Result<(), Option<Duration>> {
         self.try_consume_at(self.now())
     }
 
-    pub(super) fn try_consume_at(&self, now: u64) -> bool {
-        let Some(refill_time) = self.refill_time else {
-            return false;
+    pub(super) fn try_consume_at(&self, now: u64) -> Result<(), Option<Duration>> {
+        let Some(refill_time) = self.refill_time.filter(|_| self.burst > 0) else {
+            return Err(None);
         };
         let latest = now.saturating_add(self.full_refill_time);
         let mut full_at = self.full_at.load(Ordering::Acquire);
         loop {
             let next = full_at.max(now).saturating_add(refill_time);
             if next > latest {
-                return false;
+                return Err(Some(Duration::from_nanos(next - latest)));
             }
             match self.full_at.compare_exchange_weak(
                 full_at,
@@ -130,7 +131,7 @@ impl TokenBucket {
                 Ordering::AcqRel,
                 Ordering::Acquire,
             ) {
-                Ok(_) => return true,
+                Ok(_) => return Ok(()),
                 // Another request got there first: retry with its value.
                 Err(actual) => full_at = actual,
             }
@@ -146,7 +147,9 @@ mod tests {
 
     /// Requests allowed when trying as often as possible at `now`.
     fn drain(bucket: &TokenBucket, now: u64) -> u32 {
-        (0..).take_while(|_| bucket.try_consume_at(now)).count() as u32
+        (0..)
+            .take_while(|_| bucket.try_consume_at(now).is_ok())
+            .count() as u32
     }
 
     #[test]
@@ -160,10 +163,10 @@ mod tests {
     fn refills_at_the_configured_rate() {
         for rpm in [1, 7, 30, 59, 60, 61, 100, 119, 120, 500, 6000] {
             let bucket = TokenBucket::new(rpm, 1);
-            assert!(bucket.try_consume_at(0));
+            assert!(bucket.try_consume_at(0).is_ok());
             // Try every millisecond for ten minutes.
             let allowed = (1..=600_000)
-                .filter(|ms| bucket.try_consume_at(ms * SECOND / 1000))
+                .filter(|ms| bucket.try_consume_at(ms * SECOND / 1000).is_ok())
                 .count() as u32;
             // With a burst of 1, a token waits up to 1 ms for the next try.
             let least = 600_000 / (60_000 / rpm + 1);
@@ -188,9 +191,9 @@ mod tests {
     #[test]
     fn a_token_is_available_once_its_refill_time_has_passed() {
         let bucket = TokenBucket::new(30, 1);
-        assert!(bucket.try_consume_at(0));
-        assert!(!bucket.try_consume_at(2 * SECOND - 1));
-        assert!(bucket.try_consume_at(2 * SECOND));
+        assert!(bucket.try_consume_at(0).is_ok());
+        assert!(!bucket.try_consume_at(2 * SECOND - 1).is_ok());
+        assert!(bucket.try_consume_at(2 * SECOND).is_ok());
     }
 
     #[test]
@@ -226,9 +229,9 @@ mod tests {
     #[test]
     fn refills_on_the_real_clock() {
         let bucket = TokenBucket::new(6000, 1); // one token every 10 ms
-        assert!(bucket.try_consume());
+        assert!(bucket.try_consume().is_ok());
         std::thread::sleep(std::time::Duration::from_millis(11));
-        assert!(bucket.try_consume());
+        assert!(bucket.try_consume().is_ok());
     }
 
     #[test]
@@ -240,15 +243,19 @@ mod tests {
 
     #[test]
     fn the_largest_limits_do_not_overflow() {
-        assert!(TokenBucket::new(1, u32::MAX).try_consume_at(SECOND));
-        assert!(TokenBucket::new(u32::MAX, u32::MAX).try_consume_at(SECOND));
+        assert!(TokenBucket::new(1, u32::MAX).try_consume_at(SECOND).is_ok());
+        assert!(
+            TokenBucket::new(u32::MAX, u32::MAX)
+                .try_consume_at(SECOND)
+                .is_ok()
+        );
     }
 
     #[test]
     fn a_changed_limit_keeps_the_tokens_used() {
         let old = TokenBucket::new(60, 10);
         for _ in 0..5 {
-            assert!(old.try_consume_at(0));
+            assert!(old.try_consume_at(0).is_ok());
         }
         for (rpm, burst, left) in [(600, 100, 95), (1, 10, 5), (60, 6, 1), (60, 4, 0)] {
             let new = old.with_limit_at(rpm, burst, 0);
@@ -316,13 +323,18 @@ mod tests {
         empty
             .full_at
             .store(empty.full_refill_time, Ordering::Release);
-        assert!(!empty.try_consume_at(0));
+        assert!(!empty.try_consume_at(0).is_ok());
         // Refilling this many tokens at 1 a minute takes longer than a u64 holds.
         let slow = empty.with_limit_at(1, u32::MAX, 0);
         assert_eq!(slow.full_at.load(Ordering::Acquire), u64::MAX);
         let small = empty.with_limit_at(1, 1, 0);
-        assert!(!small.try_consume_at(0));
-        assert!(!small.with_limit_at(u32::MAX, u32::MAX, 0).try_consume_at(0));
+        assert!(!small.try_consume_at(0).is_ok());
+        assert!(
+            !small
+                .with_limit_at(u32::MAX, u32::MAX, 0)
+                .try_consume_at(0)
+                .is_ok()
+        );
     }
 
     #[test]
@@ -337,5 +349,21 @@ mod tests {
         assert!(small.used_at(SECOND) > 0);
         assert!(small.used_at(10 * SECOND - 1) > 0);
         assert_eq!(small.used_at(10 * SECOND), 0);
+    }
+
+    #[test]
+    fn a_rejected_request_is_told_when_to_retry() {
+        let bucket = TokenBucket::new(30, 2);
+        assert_eq!(drain(&bucket, 0), 2);
+        let wait = bucket.try_consume_at(SECOND / 2).unwrap_err().unwrap();
+        assert_eq!(wait, Duration::from_millis(1500));
+        let then = SECOND / 2 + wait.as_nanos() as u64;
+        assert!(bucket.try_consume_at(then - 1).is_err());
+        assert!(bucket.try_consume_at(then).is_ok());
+        // Waiting does not help here.
+        for (rpm, burst) in [(0, 5), (60, 0)] {
+            let bucket = TokenBucket::new(rpm, burst);
+            assert_eq!(bucket.try_consume_at(0), Err(None));
+        }
     }
 }

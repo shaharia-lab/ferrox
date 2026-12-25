@@ -567,8 +567,8 @@ pub(crate) fn error_type_label(e: &ProxyError) -> &'static str {
         ProxyError::Forbidden(_) => "forbidden",
         ProxyError::InvalidRequest { .. } => "invalid_request",
         ProxyError::ModelNotFound(_) => "model_not_found",
-        ProxyError::RateLimited(_) => "rate_limited",
-        ProxyError::BudgetExceeded(_) => "budget_exceeded",
+        ProxyError::RateLimited { .. } => "rate_limited",
+        ProxyError::BudgetExceeded { .. } => "budget_exceeded",
         ProxyError::CircuitOpen(_) => "circuit_open",
         ProxyError::ProviderError { .. } | ProxyError::ProviderStreamError { .. } => {
             "provider_error"
@@ -1031,9 +1031,19 @@ mod tests {
                 404,
                 "model_not_found",
             ),
-            (ProxyError::RateLimited("x".into()), 429, "rate_limited"),
             (
-                ProxyError::BudgetExceeded("x".into()),
+                ProxyError::RateLimited {
+                    message: "x".into(),
+                    retry_after: None,
+                },
+                429,
+                "rate_limited",
+            ),
+            (
+                ProxyError::BudgetExceeded {
+                    message: "x".into(),
+                    retry_after: None,
+                },
                 429,
                 "budget_exceeded",
             ),

@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use async_trait::async_trait;
 
 use crate::config::RateLimitConfig;
@@ -8,6 +10,12 @@ use crate::config::RateLimitConfig;
 /// gateway is unaware of which backend is active.
 #[async_trait]
 pub trait RateLimitBackend: Send + Sync {
-    /// Returns `Ok(())` if the request is allowed, `Err(())` if rate-limited.
-    async fn check_and_record(&self, key: &str, limit: &RateLimitConfig) -> Result<(), ()>;
+    /// Returns `Ok(())` if the request is allowed. If it is rate-limited, the
+    /// error is the time until a request can succeed, or `None` when that is
+    /// unknown or waiting won't help.
+    async fn check_and_record(
+        &self,
+        key: &str,
+        limit: &RateLimitConfig,
+    ) -> Result<(), Option<Duration>>;
 }

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use deadpool_redis::Pool;
@@ -20,15 +21,16 @@ use deadpool_redis::Pool;
 #[async_trait]
 pub trait BudgetEnforcer: Send + Sync {
     /// Atomically check budget and reserve `estimated_tokens`.
-    /// Returns `Ok(())` if the reservation succeeds (within budget),
-    /// `Err(())` if the budget would be exceeded.
+    /// Returns `Ok(())` if the reservation succeeds (within budget). If the
+    /// budget would be exceeded, the error is the time until it resets, or
+    /// `None` when that is unknown or waiting won't help.
     async fn reserve_tokens(
         &self,
         client_id: &str,
         period: &str,
         budget: i64,
         estimated_tokens: u32,
-    ) -> Result<(), ()>;
+    ) -> Result<(), Option<Duration>>;
 
     /// Reconcile the reservation with actual token usage.
     /// If `actual < reserved`, refunds the difference.
@@ -48,7 +50,7 @@ impl BudgetEnforcer for NoopBudgetEnforcer {
         _period: &str,
         _budget: i64,
         _estimated_tokens: u32,
-    ) -> Result<(), ()> {
+    ) -> Result<(), Option<Duration>> {
         Ok(())
     }
 
@@ -80,8 +82,9 @@ impl RedisBudgetEnforcer {
 }
 
 /// Lua script for atomic budget check + reservation.
-/// Checks if current + reserve <= budget; if so, increments and returns 1.
-/// Returns 0 if budget would be exceeded.
+/// Checks if current + reserve <= budget; if so, increments and returns 0.
+/// If the budget would be exceeded, returns the milliseconds until the counter
+/// expires, or -1 if waiting for that won't help.
 ///
 /// A counter without a TTL gets one even when the reservation is rejected. An
 /// earlier version of the reconciliation could leave such counters behind, and
@@ -100,7 +103,9 @@ end
 if redis.call('TTL', key) == -1 then
     redis.call('EXPIRE', key, ttl)
 end
-return allowed and 1 or 0
+if allowed then return 0 end
+if reserve > budget then return -1 end
+return redis.call('PTTL', key)
 "#;
 
 /// Lua script for reconciliation: adjusts the counter by a delta.
@@ -138,7 +143,7 @@ impl BudgetEnforcer for RedisBudgetEnforcer {
         period: &str,
         budget: i64,
         estimated_tokens: u32,
-    ) -> Result<(), ()> {
+    ) -> Result<(), Option<Duration>> {
         let redis_key = format!("{}budget:{}:{}", self.key_prefix, client_id, period);
         let ttl = period_ttl_secs(period);
 
@@ -146,7 +151,7 @@ impl BudgetEnforcer for RedisBudgetEnforcer {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!(error = %e, client_id = %client_id, "Redis unavailable for budget reservation");
-                return if self.fail_open { Ok(()) } else { Err(()) };
+                return if self.fail_open { Ok(()) } else { Err(None) };
             }
         };
 
@@ -160,17 +165,17 @@ impl BudgetEnforcer for RedisBudgetEnforcer {
             .await;
 
         match result {
-            Ok(1) => Ok(()),
-            Ok(_) => {
+            Ok(0) => Ok(()),
+            Ok(wait_ms) => {
                 tracing::info!(
                     client_id = %client_id,
                     "budget exhausted — blocking request"
                 );
-                Err(())
+                Err(u64::try_from(wait_ms).ok().map(Duration::from_millis))
             }
             Err(e) => {
                 tracing::warn!(error = %e, client_id = %client_id, "Redis script error in budget reservation");
-                if self.fail_open { Ok(()) } else { Err(()) }
+                if self.fail_open { Ok(()) } else { Err(None) }
             }
         }
     }
@@ -327,7 +332,13 @@ impl RecordingBudget {
 #[cfg(test)]
 #[async_trait]
 impl BudgetEnforcer for RecordingBudget {
-    async fn reserve_tokens(&self, _: &str, _: &str, _: i64, _: u32) -> Result<(), ()> {
+    async fn reserve_tokens(
+        &self,
+        _: &str,
+        _: &str,
+        _: i64,
+        _: u32,
+    ) -> Result<(), Option<Duration>> {
         self.reserves.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
@@ -499,6 +510,23 @@ mod tests {
             let (used, ttl) = counter(&budget, &mut conn).await;
             assert_eq!(used, Some(5000));
             assert!((86_000..=86_400).contains(&ttl), "{ttl}");
+        }
+
+        #[tokio::test]
+        #[ignore = "needs Redis"]
+        async fn an_exceeded_budget_tells_when_it_resets() {
+            const DAY: Duration = Duration::from_secs(86_400);
+            let (budget, _) = test_redis().await;
+            assert_eq!(budget.reserve_tokens("c", "daily", 1000, 600).await, Ok(()));
+            let result = budget.reserve_tokens("c", "daily", 1000, 600).await;
+            let wait = result.unwrap_err().expect("a wait");
+            assert!(
+                wait <= DAY && wait > DAY - Duration::from_secs(60),
+                "{wait:?}"
+            );
+            // The next period would not help: one reservation is over budget.
+            let result = budget.reserve_tokens("c", "daily", 500, 600).await;
+            assert_eq!(result, Err(None));
         }
     }
 }

@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use async_trait::async_trait;
 use deadpool_redis::{Config as PoolConfig, Pool, Runtime};
 
@@ -51,6 +53,8 @@ impl RedisBackend {
 /// When the limit has changed, tokens used under the old one still count. Those
 /// that don't fit the new `burst` are kept in `excess`: they do not hold up
 /// requests, but count again under the next limit. See `TokenBucket::with_limit`.
+///
+/// Returns 0 if the request is allowed, else the milliseconds until one can be.
 const TOKEN_BUCKET_LUA: &str = r#"
 -- Redis 4 refuses to write after TIME without this. Later versions don't need it.
 if redis.replicate_commands then redis.replicate_commands() end
@@ -81,7 +85,9 @@ if changed then
   excess = total - used
 end
 
-local allowed = used + TOKEN <= burst * TOKEN
+-- Units to refill before there is a whole token.
+local lacking = used + TOKEN - burst * TOKEN
+local allowed = lacking <= 0
 if allowed then
   used = used + TOKEN
 end
@@ -97,17 +103,24 @@ if allowed or changed then
   local ttl_ms = math.ceil((used + excess) / rpm / 1000)
   redis.call('PEXPIRE', key, string.format('%.0f', math.max(1, ttl_ms)))
 end
-return allowed and 1 or 0
+if allowed then
+  return 0
+end
+return math.ceil(lacking / rpm / 1000)
 "#;
 
 #[async_trait]
 impl RateLimitBackend for RedisBackend {
-    async fn check_and_record(&self, key: &str, limit: &RateLimitConfig) -> Result<(), ()> {
+    async fn check_and_record(
+        &self,
+        key: &str,
+        limit: &RateLimitConfig,
+    ) -> Result<(), Option<Duration>> {
         // A zero limit allows nothing. The key's bucket is left as it is, so
         // that its usage still counts for a token with another limit.
         if limit.requests_per_minute == 0 || limit.burst == 0 {
             RATELIMIT_DENIED_TOTAL.with_label_values(&["redis"]).inc();
-            return Err(());
+            return Err(None);
         }
 
         // Not `{key}:60`: earlier versions keep a sorted set there.
@@ -125,12 +138,12 @@ impl RateLimitBackend for RedisBackend {
                     return Ok(());
                 }
                 RATELIMIT_DENIED_TOTAL.with_label_values(&["redis"]).inc();
-                return Err(());
+                return Err(None);
             }
         };
 
         let script = redis::Script::new(TOKEN_BUCKET_LUA);
-        let result: redis::RedisResult<i64> = script
+        let result: redis::RedisResult<u64> = script
             .key(&redis_key)
             .arg(limit.requests_per_minute)
             .arg(limit.burst)
@@ -138,13 +151,13 @@ impl RateLimitBackend for RedisBackend {
             .await;
 
         match result {
-            Ok(1) => {
+            Ok(0) => {
                 RATELIMIT_ALLOWED_TOTAL.with_label_values(&["redis"]).inc();
                 Ok(())
             }
-            Ok(_) => {
+            Ok(wait_ms) => {
                 RATELIMIT_DENIED_TOTAL.with_label_values(&["redis"]).inc();
-                Err(())
+                Err(Some(Duration::from_millis(wait_ms)))
             }
             Err(e) => {
                 tracing::warn!(error = %e, key = %key, "Redis script error — rate limit backend unavailable");
@@ -156,7 +169,7 @@ impl RateLimitBackend for RedisBackend {
                     Ok(())
                 } else {
                     RATELIMIT_DENIED_TOTAL.with_label_values(&["redis"]).inc();
-                    Err(())
+                    Err(None)
                 }
             }
         }
@@ -318,7 +331,7 @@ mod tests {
                     bucket = bucket.with_limit_at(rpm, burst, now_ns);
                 }
                 let want = bucket.try_consume_at(now_ns);
-                let got: i64 = script
+                let got: u64 = script
                     .key(&key)
                     .arg(rpm)
                     .arg(burst)
@@ -327,11 +340,17 @@ mod tests {
                     .invoke_async(&mut conn)
                     .await
                     .unwrap();
-                assert_eq!(
-                    got == 1,
-                    want,
-                    "seed {seed}, step {step}: {rpm} rpm, burst {burst}, {now_ms} ms"
-                );
+                let step = format!("seed {seed}, step {step}: {rpm} rpm, burst {burst}");
+                assert_eq!(got == 0, want.is_ok(), "{step}, {now_ms} ms");
+                if let Err(wait) = want {
+                    // Each side rounds up, the script to a whole millisecond.
+                    let wait = wait.expect("a wait");
+                    let diff = wait.abs_diff(Duration::from_millis(got));
+                    assert!(
+                        diff <= Duration::from_millis(1),
+                        "{step}: {got} ms, {wait:?}"
+                    );
+                }
             }
         }
     }
