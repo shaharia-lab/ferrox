@@ -153,6 +153,8 @@ Authorization: Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...
 
 A token must have an `exp` claim. If it has an `nbf` claim, it is rejected before that time. Both allow for clocks that differ by up to 60 seconds.
 
+For partners that sign their own tokens, see [Tokens from other platforms](external-issuers.md).
+
 ### Custom claims
 
 Ferrox reads optional custom claims from a `ferrox` object in the JWT payload to control access and rate limiting:

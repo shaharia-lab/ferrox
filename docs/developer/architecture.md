@@ -239,6 +239,7 @@ ferrox/src/
   config.rs           YAML loading, env var interpolation, validation
   state.rs            AppState (shared, Arc-wrapped)
   auth.rs             Bearer token auth: static virtual key or JWKS-validated JWT + budget reservation
+  issuer_policy.rs    limits for tokens of issuers whose claims are not trusted
   budget_enforcer.rs  BudgetEnforcer trait, RedisBudgetEnforcer (Lua scripts), NoopBudgetEnforcer
   event_dispatcher.rs async webhook dispatcher: mpsc channel → per-endpoint delivery with retry + semaphore
   usage_writer.rs     async batched writer: mpsc channel → background flush to usage_log table
@@ -328,9 +329,9 @@ sequenceDiagram
         A->>A: peek issuer (base64 decode payload, no sig check)
         A->>JWKS: get_decoding_key(issuer, kid)
         JWKS-->>A: DecodingKey + Algorithm
-        A->>A: full JWT validation (signature, exp, aud)
-        A->>A: extract ferrox claims (allowed_models, rate_limit)
-        A->>A: check per-tenant rate limit (RateLimitBackend)
+        A->>A: full JWT validation (signature, exp, nbf, aud)
+        A->>A: limits from the ferrox claims, lowered to the issuer's policy if it has one
+        A->>A: check the subject's rate limit (RateLimitBackend)
     else static virtual key
         A->>A: lookup key in virtual_keys config
         A->>A: check per-key rate limit (RateLimitBackend)

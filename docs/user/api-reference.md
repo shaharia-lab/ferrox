@@ -732,7 +732,7 @@ curl -X POST http://localhost:9090/token -H "Authorization: Bearer sk-cp-..."
 { "access_token": "<JWT>", "token_type": "Bearer", "expires_in": 900 }
 ```
 
-**With the JWT of a [registered partner](#apifederated-issuers)**, as a token exchange ([RFC 8693](https://www.rfc-editor.org/rfc/rfc8693)):
+**With the JWT of a [registered partner](#apifederated-issuers)**, as a token exchange ([RFC 8693](https://www.rfc-editor.org/rfc/rfc8693)). [This guide](external-issuers.md) shows the whole setup:
 
 ```bash
 curl -X POST http://localhost:9090/token \
