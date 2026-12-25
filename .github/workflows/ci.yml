@@ -205,7 +205,7 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: ferrox-cp/ui/package-lock.json
-      - run: cd ferrox-cp/ui && npm ci
+      - run: cd ferrox-cp/ui && npm ci --ignore-scripts
       - run: cd ferrox-cp/ui && npm run build
 
   # ── Config schema validation ──────────────────────────────────────────────────
@@ -219,7 +219,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
-      - run: pip install check-jsonschema
+      - name: Install check-jsonschema (hash-locked, wheels only)
+        run: |
+          pip install --only-binary :all: --require-hashes \
+            -r .github/requirements/check-jsonschema.txt
       - run: check-jsonschema --schemafile ferrox/config.schema.json ferrox/config/*.yaml
 
   # ── Release scripts ───────────────────────────────────────────────────────────

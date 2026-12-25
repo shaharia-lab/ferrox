@@ -1,0 +1,5 @@
+# Tool used by the "Validate config schema" job in .github/workflows/ci.yml.
+# After editing, regenerate the hash-locked check-jsonschema.txt with Python 3.12
+# (the version CI uses), from this directory:
+#   pip-compile --generate-hashes --strip-extras check-jsonschema.in
+check-jsonschema==0.40.0

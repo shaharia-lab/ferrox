@@ -66,7 +66,7 @@ jobs:
           cache: 'npm'
           cache-dependency-path: ferrox-cp/ui/package-lock.json
       - name: Build admin UI
-        run: cd ferrox-cp/ui && npm ci && npm run build
+        run: cd ferrox-cp/ui && npm ci --ignore-scripts && npm run build
       - name: Upload ferrox binary
         uses: taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6  # v1
         with:
