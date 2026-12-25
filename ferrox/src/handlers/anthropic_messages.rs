@@ -4,7 +4,7 @@ use axum::{
     Json,
     body::Bytes,
     extract::{Extension, State},
-    http::StatusCode,
+    http::{StatusCode, header},
     response::{
         IntoResponse, Response, Sse,
         sse::{Event, KeepAlive},
@@ -40,7 +40,9 @@ use crate::types::{ChatCompletionRequest, RequestContext};
 fn proxy_error_to_anthropic_response(e: &ProxyError) -> Response {
     let (status, body) = ferrox_providers::error::anthropic_error_body(e);
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
-    (status, Json(body)).into_response()
+    let retry_after = ferrox_providers::error::retry_after_secs(e)
+        .map(|secs| [(header::RETRY_AFTER, secs.to_string())]);
+    (status, retry_after, Json(body)).into_response()
 }
 
 #[utoipa::path(
@@ -357,6 +359,20 @@ mod tests {
     use serde_json::json;
 
     use super::extract_beta_header;
+
+    #[test]
+    fn errors_carry_the_providers_retry_after() {
+        use super::{ProxyError, StatusCode, header, proxy_error_to_anthropic_response};
+
+        let response = proxy_error_to_anthropic_response(&ProxyError::ProviderError {
+            provider: "p".into(),
+            status: 429,
+            message: "slow down".into(),
+            retry_after: Some(std::time::Duration::from_secs(30)),
+        });
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "30");
+    }
 
     #[test]
     fn extract_beta_header_empty() {

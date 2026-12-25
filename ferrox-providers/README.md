@@ -134,16 +134,17 @@ needs (`message_delta` on a stream) and a `terminal` flag on `message_stop`;
 HTTP status alongside the JSON body, so you build the response yourself:
 
 ```rust
-use ferrox_providers::error::{anthropic_error_body, openai_error_body};
+use ferrox_providers::error::{anthropic_error_body, openai_error_body, retry_after_secs};
 
 let (status, body) = openai_error_body(&err);     // {"error":{"message","type","code"}} (+ "param" for InvalidRequest)
 let (status, body) = anthropic_error_body(&err);  // {"type":"error","error":{"type","message"}}
+let wait = retry_after_secs(&err);                // send as the Retry-After header, if any
 ```
 
 Serve the shape that matches the surface the client called — SDKs parse these and
 branch on `error.type`, so an OpenAI-shaped body on an Anthropic endpoint breaks
 client retry logic. The `axum` feature's `IntoResponse for ProxyError` is a
-convenience wrapper over `openai_error_body`. Ferrox and any other gateway built
+convenience wrapper over `openai_error_body` that also sends `Retry-After`. Ferrox and any other gateway built
 on this crate therefore emit identical error bytes, on both the response and the
 mid-stream SSE `error` event.
 

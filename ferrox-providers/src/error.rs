@@ -1,7 +1,9 @@
+use std::time::Duration;
+
 #[cfg(feature = "axum")]
 use axum::{
     Json,
-    http::StatusCode,
+    http::{StatusCode, header::RETRY_AFTER},
     response::{IntoResponse, Response},
 };
 use serde_json::json;
@@ -42,6 +44,8 @@ pub enum ProxyError {
         provider: String,
         status: u16,
         message: String,
+        /// How long the provider asked to wait (its `Retry-After` header).
+        retry_after: Option<Duration>,
     },
 
     /// An OpenAI-format upstream reported an error *inside* a stream it had
@@ -182,6 +186,18 @@ pub fn openai_stream_error_data(e: &ProxyError) -> String {
     }
 }
 
+/// The `Retry-After` header value, in seconds, for the error's HTTP response.
+/// Rounded up, so that a client never comes back too early.
+pub fn retry_after_secs(e: &ProxyError) -> Option<u64> {
+    match e {
+        ProxyError::ProviderError {
+            retry_after: Some(wait),
+            ..
+        } => Some(wait.as_secs() + u64::from(wait.subsec_nanos() > 0)),
+        _ => None,
+    }
+}
+
 /// The `error.type` Anthropic's API uses for an HTTP status.
 fn anthropic_error_type(status: u16) -> &'static str {
     match status {
@@ -261,7 +277,8 @@ impl IntoResponse for ProxyError {
     fn into_response(self) -> Response {
         let (status, body) = openai_error_body(&self);
         let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
-        (status, Json(body)).into_response()
+        let retry_after = retry_after_secs(&self).map(|secs| [(RETRY_AFTER, secs.to_string())]);
+        (status, retry_after, Json(body)).into_response()
     }
 }
 
@@ -276,6 +293,7 @@ mod body_tests {
             provider: "anthropic".to_string(),
             status,
             message: "overloaded".to_string(),
+            retry_after: None,
         }
     }
 
@@ -541,6 +559,21 @@ mod body_tests {
     }
 
     #[test]
+    fn retry_after_is_whole_seconds_rounded_up() {
+        let with = |wait| ProxyError::ProviderError {
+            provider: "p".into(),
+            status: 429,
+            message: "slow down".into(),
+            retry_after: wait,
+        };
+        assert_eq!(retry_after_secs(&with(None)), None);
+        for (millis, want) in [(0, 0), (1, 1), (2000, 2), (2001, 3)] {
+            let e = with(Some(Duration::from_millis(millis)));
+            assert_eq!(retry_after_secs(&e), Some(want), "{millis}ms");
+        }
+    }
+
+    #[test]
     fn anthropic_shape_omits_the_openai_code_field() {
         let (_, body) = anthropic_error_body(&ProxyError::Forbidden("k".into()));
         assert!(
@@ -637,6 +670,21 @@ mod tests {
     use super::*;
     use axum::body::to_bytes;
 
+    #[tokio::test]
+    async fn retry_after_is_sent_with_the_response() {
+        for (wait, want) in [(None, None), (Some(Duration::from_secs(30)), Some("30"))] {
+            let resp = ProxyError::ProviderError {
+                provider: "p".into(),
+                status: 429,
+                message: "slow down".into(),
+                retry_after: wait,
+            }
+            .into_response();
+            let sent = resp.headers().get(RETRY_AFTER);
+            assert_eq!(sent.map(|v| v.to_str().unwrap()), want);
+        }
+    }
+
     async fn response_parts(err: ProxyError) -> (u16, serde_json::Value) {
         let resp = err.into_response();
         let status = resp.status().as_u16();
@@ -688,6 +736,7 @@ mod tests {
             provider: "anthropic".to_string(),
             status: 503,
             message: "overloaded".to_string(),
+            retry_after: None,
         };
         let (status, json) = response_parts(err).await;
         assert_eq!(status, 503);
@@ -737,6 +786,7 @@ mod tests {
             provider: "test".to_string(),
             status: 0, // truly invalid — triggers the unwrap_or(BAD_GATEWAY) fallback
             message: "weird".to_string(),
+            retry_after: None,
         };
         let (status, _) = response_parts(err).await;
         assert_eq!(status, 502);

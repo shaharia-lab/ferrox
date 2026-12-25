@@ -327,6 +327,7 @@ where
             provider: pool.alias.clone(),
             status: StatusCode::BAD_GATEWAY.as_u16(),
             message: "All targets and fallbacks failed".to_string(),
+            retry_after: None,
         }),
     }
 }

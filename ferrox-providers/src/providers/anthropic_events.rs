@@ -204,6 +204,7 @@ impl AnthropicEventProcessor {
                     provider: provider_name.to_string(),
                     status: 500,
                     message: msg,
+                    retry_after: None,
                 }));
             }
             _ => {}

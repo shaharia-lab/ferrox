@@ -452,6 +452,7 @@ mod tests {
             provider: "down".to_string(),
             status: 503,
             message: "unavailable".to_string(),
+            retry_after: None,
         }
     }
 
