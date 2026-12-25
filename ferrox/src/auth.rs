@@ -14,8 +14,9 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use crate::budget_enforcer::{BudgetPeriod, BudgetReservation};
-use crate::config::RateLimitConfig;
+use crate::config::{IssuerPolicyConfig, RateLimitConfig};
 use crate::error::ProxyError;
+use crate::issuer_policy::subject_key;
 use crate::state::AppState;
 use crate::telemetry::metrics::RATE_LIMITED_TOTAL;
 use crate::types::RequestContext;
@@ -37,7 +38,7 @@ struct FerroxJwtClaims {
     other: HashMap<String, IgnoredAny>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct FerroxCustomClaims {
     tenant_id: Option<String>,
     client_id: Option<String>,
@@ -54,13 +55,26 @@ struct JwtRateLimitClaims {
     burst: u32,
 }
 
+impl From<JwtRateLimitClaims> for RateLimitConfig {
+    fn from(claims: JwtRateLimitClaims) -> Self {
+        Self {
+            requests_per_minute: claims.requests_per_minute,
+            burst: claims.burst,
+        }
+    }
+}
+
 // ── Intermediate auth result ──────────────────────────────────────────────────
 
 #[derive(Debug)]
 struct AuthOutcome {
     key_name: String,
+    /// The `key_name` label in metrics.
+    metrics_name: String,
     allowed_models: Vec<String>,
     client_id: Option<uuid::Uuid>,
+    /// Names the counter of the used tokens. Without it, there is no budget.
+    budget_key: Option<String>,
     token_budget: Option<i64>,
     budget_period: Option<String>,
     budget_anchor: Option<i64>,
@@ -97,18 +111,17 @@ pub async fn auth_middleware(
     // nothing.
     let consumes_tokens = !matches!(*req.method(), Method::GET | Method::HEAD);
     let mut reservation = None;
-    if let (true, Some(client_id), Some(budget), Some(period)) = (
+    if let (true, Some(budget_key), Some(budget), Some(period)) = (
         consumes_tokens,
-        &outcome.client_id,
+        outcome.budget_key,
         outcome.token_budget,
         &outcome.budget_period,
     ) {
         let estimate = crate::budget_enforcer::DEFAULT_RESERVE_TOKENS;
-        let client_id = client_id.to_string();
         let period = BudgetPeriod::new(period.clone(), outcome.budget_anchor, chrono::Utc::now());
         if let Err(retry_after) = state
             .budget_enforcer
-            .reserve_tokens(&client_id, &period, budget, estimate)
+            .reserve_tokens(&budget_key, &period, budget, estimate)
             .await
         {
             return Err(ProxyError::BudgetExceeded {
@@ -118,7 +131,7 @@ pub async fn auth_middleware(
         }
         reservation = Some(BudgetReservation::new(
             state.budget_enforcer.clone(),
-            client_id,
+            budget_key,
             period,
             estimate,
         ));
@@ -127,6 +140,7 @@ pub async fn auth_middleware(
     let ctx = RequestContext {
         request_id,
         key_name: outcome.key_name,
+        metrics_name: outcome.metrics_name,
         allowed_models: outcome.allowed_models,
         client_id: outcome.client_id,
         token_budget: outcome.token_budget,
@@ -175,8 +189,10 @@ async fn validate_static_key(token: &str, state: &AppState) -> Result<AuthOutcom
 
     Ok(AuthOutcome {
         key_name: key_config.name.clone(),
+        metrics_name: key_config.name.clone(),
         allowed_models: key_config.allowed_models.clone(),
         client_id: None, // Static keys have no control-plane identity
+        budget_key: None,
         token_budget: None,
         budget_period: None,
         budget_anchor: None,
@@ -229,6 +245,7 @@ async fn validate_jwt(token: &str, state: &AppState) -> Result<AuthOutcome, Prox
     // 4. Full JWT validation (signature + expiry + issuer + optional audience)
     let mut validation = jsonwebtoken::Validation::new(alg);
     validation.set_issuer(&[&iss]);
+    validation.validate_nbf = true;
     match &issuer_cfg.audience {
         Some(aud) => {
             validation.set_audience(&[aud]);
@@ -244,56 +261,98 @@ async fn validate_jwt(token: &str, state: &AppState) -> Result<AuthOutcome, Prox
         jsonwebtoken::decode(token, &decoding_key, &validation)
             .map_err(|_| ProxyError::Unauthorized("Invalid token".to_string()))?;
 
-    // 5. Extract ferrox claims
+    // 5. Work out what the token may do
     let claims = token_data.claims;
     warn_about_flat_claims(&claims, &iss);
-    let ferrox = claims.ferrox.as_ref();
-
-    let key_name = ferrox
-        .and_then(|f| f.tenant_id.as_deref())
-        .unwrap_or(&claims.sub)
-        .to_string();
-
-    let allowed_models = ferrox
-        .and_then(|f| f.allowed_models.clone())
-        .unwrap_or_else(|| vec!["*".to_string()]);
-
-    // 6. Rate limiting from JWT claims (per tenant_id / sub)
-    if let Some(rl) = ferrox.and_then(|f| f.rate_limit.as_ref()) {
-        let rl_config = RateLimitConfig {
-            requests_per_minute: rl.requests_per_minute,
-            burst: rl.burst,
-        };
-        if let Err(retry_after) = state
-            .rate_limit_backend
-            .check_and_record(&key_name, &rl_config)
-            .await
-        {
-            RATE_LIMITED_TOTAL.with_label_values(&[&key_name]).inc();
-            tracing::warn!(key_name = %key_name, "JWT rate limit exceeded");
-            return Err(ProxyError::RateLimited {
-                message: format!("Rate limit exceeded for '{key_name}'"),
-                retry_after,
-            });
+    let subject = claims.sub;
+    let ferrox = claims.ferrox.unwrap_or_default();
+    match (issuer_cfg.trust_claims, &issuer_cfg.policy) {
+        (Some(false), Some(policy)) => {
+            authorize_with_policy(&iss, policy, subject, ferrox, state).await
         }
+        // The config check doesn't allow this. Without limits, allow nothing.
+        (Some(false), None) => Err(ProxyError::Unauthorized("Invalid token".to_string())),
+        _ => authorize_with_claims(subject, ferrox, state).await,
     }
+}
 
-    // Parse client_id UUID from ferrox claims (if present)
-    let client_id = ferrox
-        .and_then(|f| f.client_id.as_deref())
-        .and_then(|id| uuid::Uuid::parse_str(id).ok());
-
-    let token_budget = ferrox.and_then(|f| f.token_budget);
-    let budget_period = ferrox.and_then(|f| f.budget_period.clone());
-    let budget_anchor = ferrox.and_then(|f| f.budget_anchor);
+/// For an issuer whose claims are trusted: the token says what it may do, and
+/// what it doesn't limit is unlimited.
+async fn authorize_with_claims(
+    subject: String,
+    claims: FerroxCustomClaims,
+    state: &AppState,
+) -> Result<AuthOutcome, ProxyError> {
+    let key_name = claims.tenant_id.unwrap_or(subject);
+    if let Some(limit) = claims.rate_limit {
+        check_jwt_rate_limit(&key_name, &limit.into(), &key_name, &key_name, state).await?;
+    }
+    let client_id = claims
+        .client_id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id).ok());
 
     Ok(AuthOutcome {
+        metrics_name: key_name.clone(),
         key_name,
-        allowed_models,
+        allowed_models: claims
+            .allowed_models
+            .unwrap_or_else(|| vec!["*".to_string()]),
         client_id,
+        budget_key: client_id.map(|id| id.to_string()),
+        token_budget: claims.token_budget,
+        budget_period: claims.budget_period,
+        budget_anchor: claims.budget_anchor,
+    })
+}
+
+/// For any other issuer: its policy sets the limits, and the token can only
+/// lower them. The claims `client_id`, `budget_period` and `budget_anchor` are
+/// ignored, since they would let the issuer charge someone else's budget or
+/// restart its own.
+async fn authorize_with_policy(
+    issuer: &str,
+    policy: &IssuerPolicyConfig,
+    subject: String,
+    claims: FerroxCustomClaims,
+    state: &AppState,
+) -> Result<AuthOutcome, ProxyError> {
+    let subject = claims.tenant_id.unwrap_or(subject);
+    let key = subject_key(issuer, &subject);
+    let key_name = format!("{issuer}|{subject}");
+    let limit = policy.rate_limit(claims.rate_limit.map(Into::into));
+    check_jwt_rate_limit(&key, &limit, &key_name, issuer, state).await?;
+
+    let (token_budget, budget_period) = policy.token_budget(claims.token_budget).unzip();
+    Ok(AuthOutcome {
+        key_name,
+        // The issuer can have any number of subjects.
+        metrics_name: issuer.to_string(),
+        allowed_models: policy.allowed_models(claims.allowed_models),
+        client_id: None,
+        budget_key: Some(key),
         token_budget,
-        budget_period,
-        budget_anchor,
+        budget_period: budget_period.map(|period| period.as_str().to_string()),
+        // Counted from the start of 1970, periods are calendar days and months.
+        budget_anchor: Some(0),
+    })
+}
+
+async fn check_jwt_rate_limit(
+    key: &str,
+    limit: &RateLimitConfig,
+    key_name: &str,
+    metrics_name: &str,
+    state: &AppState,
+) -> Result<(), ProxyError> {
+    let result = state.rate_limit_backend.check_and_record(key, limit).await;
+    result.map_err(|retry_after| {
+        RATE_LIMITED_TOTAL.with_label_values(&[metrics_name]).inc();
+        tracing::warn!(key_name = %key_name, "JWT rate limit exceeded");
+        ProxyError::RateLimited {
+            message: format!("Rate limit exceeded for '{key_name}'"),
+            retry_after,
+        }
     })
 }
 
@@ -810,6 +869,18 @@ mod tests {
         async fn algorithm_that_is_not_allowed_returns_unauthorized() {
             let mut config = config_with_issuer(ISSUER, None);
             config.trusted_issuers[0].algorithms = Some(vec![jsonwebtoken::Algorithm::RS256]);
+            let state = build_state(config).await;
+            let token = make_jwt(valid_claims(), SECRET, KID);
+            let err = validate_jwt(&token, &state).await.unwrap_err();
+            assert!(matches!(err, ProxyError::Unauthorized(_)));
+        }
+
+        #[tokio::test]
+        async fn untrusted_claims_without_a_policy_return_unauthorized() {
+            let mut config = config_with_issuer(ISSUER, None);
+            config.trusted_issuers[0].trust_claims = Some(false);
+            // So that the shared secret is not the reason.
+            config.trusted_issuers[0].algorithms = Some(vec![jsonwebtoken::Algorithm::HS256]);
             let state = build_state(config).await;
             let token = make_jwt(valid_claims(), SECRET, KID);
             let err = validate_jwt(&token, &state).await.unwrap_err();

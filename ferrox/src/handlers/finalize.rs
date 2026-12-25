@@ -73,6 +73,7 @@ pub(crate) struct RequestFinalizer {
     event_dispatcher: EventDispatcher,
     request_id: String,
     key_name: String,
+    metrics_name: String,
     client_id: Option<Uuid>,
     /// The pre-request budget reservation, claimed when the request settles.
     budget_reservation: Option<BudgetReservation>,
@@ -155,6 +156,7 @@ impl RequestFinalizer {
             event_dispatcher,
             request_id: ctx.request_id.clone(),
             key_name: ctx.key_name.clone(),
+            metrics_name: ctx.metrics_name.clone(),
             client_id: ctx.client_id,
             budget_reservation,
             model_alias,
@@ -243,7 +245,7 @@ impl RequestFinalizer {
         metrics::record_tokens(
             &self.provider,
             &self.model_alias,
-            &self.key_name,
+            &self.metrics_name,
             c.prompt,
             c.completion,
             c.cache_read,
@@ -265,7 +267,7 @@ impl RequestFinalizer {
                 alias,
                 self.model_id.as_str(),
                 "200",
-                &self.key_name,
+                &self.metrics_name,
             ])
             .inc();
         REQUEST_DURATION_SECONDS
@@ -608,6 +610,7 @@ mod tests {
             let ctx = RequestContext {
                 request_id: "req-1".into(),
                 key_name: "key-1".into(),
+                metrics_name: "metrics-1".into(),
                 allowed_models: vec!["*".into()],
                 client_id: Some(client_id),
                 token_budget: Some(1000),
@@ -674,7 +677,7 @@ mod tests {
 
     fn requests_total(alias: &str) -> f64 {
         REQUESTS_TOTAL
-            .with_label_values(&["prov", alias, "model-x", "200", "key-1"])
+            .with_label_values(&["prov", alias, "model-x", "200", "metrics-1"])
             .get()
     }
 
@@ -712,7 +715,7 @@ mod tests {
         assert_eq!(requests_total("fin-usage"), 1.0);
         assert_eq!(
             metrics::TOKENS_TOTAL
-                .with_label_values(&["prov", "fin-usage", "key-1", "cache_read"])
+                .with_label_values(&["prov", "fin-usage", "metrics-1", "cache_read"])
                 .get(),
             7.0
         );

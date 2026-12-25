@@ -149,6 +149,10 @@ trusted_issuers:
 Authorization: Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...
 ```
 
+`trust_claims: true` lets the issuer decide what its tokens may do. For an issuer you don't control, set limits that its tokens can't exceed, see [Issuer policies](configuration.md#issuer-policies).
+
+A token must have an `exp` claim. If it has an `nbf` claim, it is rejected before that time. Both allow for clocks that differ by up to 60 seconds.
+
 ### Custom claims
 
 Ferrox reads optional custom claims from a `ferrox` object in the JWT payload to control access and rate limiting:

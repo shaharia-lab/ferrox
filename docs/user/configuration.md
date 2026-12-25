@@ -349,8 +349,6 @@ Each `issuer` can be listed only once.
 
 ### Issuer policies
 
-> **Not available yet.** The settings are checked, but this version refuses to start with `trust_claims: false`, because it can't enforce a policy.
-
 With `trust_claims: true`, an issuer decides itself what its tokens may do, and a missing limit means unlimited. Use this only for issuers you control, such as ferrox-cp. For any other issuer, set `trust_claims: false` and a `policy`. Its tokens can then lower the limits, but never raise them.
 
 ```yaml
@@ -382,7 +380,23 @@ trusted_issuers:
 | `max_rate_limit` | no | Highest limit a token can ask for (default: `default_rate_limit`) |
 | `default_token_budget` | no | Budget of a token without a budget claim. When omitted, there is no budget. Requires `rate_limiting.backend: redis`, which enforces budgets |
 | `max_token_budget` | no | Highest budget a token can ask for (default: `default_token_budget`) |
-| `budget_period` | with a budget | `daily` or `monthly` |
+| `budget_period` | with a budget | `daily` or `monthly`. Periods are calendar days or months in UTC |
+
+How the claims of such a token are used:
+
+| Claim | Effect |
+|---|---|
+| `ferrox.allowed_models` | Only the models that `allowed_models` has too. An empty list allows none |
+| `ferrox.rate_limit` | Lowered to `max_rate_limit`, each of the two numbers on its own |
+| `ferrox.token_budget` | Lowered to `max_token_budget`. Ignored if the policy has no budget |
+| `ferrox.tenant_id`, or else `sub` | Names the subject that the limits are counted for |
+| `ferrox.client_id`, `ferrox.budget_period`, `ferrox.budget_anchor` | Ignored |
+
+- The limits apply to each subject, and the issuer decides how many subjects it has. There is no limit for all of them together.
+- A request needs 4096 free tokens in the budget before it runs, see [How a budget is charged](virtual-keys.md#how-a-budget-is-charged). A smaller budget, from the policy or a claim, allows no requests.
+- Subjects of different issuers never share a limit, even if they have the same name, and don't share one with a virtual key or a control plane client.
+- Logs and webhooks name the subject as `<issuer>|<subject>`. Metrics only name the issuer.
+- The usage is not recorded in the control plane's database, since the subject is not one of its clients.
 
 An unknown field in `policy` is an error.
 
