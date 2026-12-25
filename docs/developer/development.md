@@ -9,7 +9,7 @@
 - Node.js 18+ and npm (for the ferrox-cp admin UI)
   - Ubuntu/Debian: `sudo apt install nodejs npm` or use [nvm](https://github.com/nvm-sh/nvm)
   - macOS: `brew install node`
-- Docker (for the control plane tests, unless you have a PostgreSQL server, and for the integration stack)
+- Docker (for the tests that need PostgreSQL or Redis, and for the integration stack)
 - `pre-commit` (strongly recommended)
   - `pip install pre-commit` or `brew install pre-commit`
 
@@ -23,7 +23,7 @@ pre-commit install
 
 On every commit and merge, this runs `cargo fmt`, `cargo clippy -- -D warnings`, the config schema check and the whole test suite (`scripts/test.sh`), catching issues before they reach CI. A failure in any of them stops the commit. If you installed the hooks before the tests were added, run the command again to cover merges too.
 
-The control plane tests need PostgreSQL. The script starts a temporary one in Docker, or uses the server in `DATABASE_URL` if that is set. All contributors are expected to have the hooks installed.
+Some tests need PostgreSQL or Redis. The script starts temporary ones in Docker, or uses the servers in `DATABASE_URL` and `TEST_REDIS_URL` if those are set. CI also runs the Redis tests on Redis 4. All contributors are expected to have the hooks installed.
 
 ## Common tasks (Makefile)
 
