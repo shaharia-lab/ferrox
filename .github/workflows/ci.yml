@@ -293,3 +293,33 @@ jobs:
           tags: ghcr.io/${{ github.repository_owner }}/ferrox-cp:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # ── CI ok ─────────────────────────────────────────────────────────────────────
+  # The one check that branch protection requires, so that jobs can be renamed or
+  # added without changing it. List every other job here: a job that is missing
+  # does not stop a merge.
+  ci-ok:
+    name: CI ok
+    runs-on: ubuntu-latest
+    needs:
+      - fmt
+      - clippy
+      - providers-boundary
+      - test
+      - build
+      - audit
+      - ui
+      - validate-config
+      - release-scripts
+      - docker
+      - docker-cp
+    # Without this, a failed job would skip this one, and a skipped check passes.
+    if: always()
+    permissions: {}
+    steps:
+      - name: Every job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq -e 'all(.[]; .result == "success")' <<< "$NEEDS" >/dev/null
