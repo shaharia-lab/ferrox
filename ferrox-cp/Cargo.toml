@@ -58,4 +58,3 @@ mime_guess = "2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }
-axum-test = "15"
