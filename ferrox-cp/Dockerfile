@@ -5,7 +5,7 @@ WORKDIR /build/ferrox-cp/ui
 
 # Cache npm deps layer
 COPY ferrox-cp/ui/package.json ferrox-cp/ui/package-lock.json ./
-RUN npm ci
+RUN npm ci --ignore-scripts
 
 # Build the SPA
 COPY ferrox-cp/ui .
@@ -36,7 +36,7 @@ RUN mkdir -p ferrox/src ferrox-cp/src ferrox-providers/src \
     && echo 'fn main() {}' > ferrox/src/main.rs \
     && echo 'fn main() {}' > ferrox-cp/src/main.rs \
     && : > ferrox-providers/src/lib.rs \
-    && cargo build --release -p ferrox-cp \
+    && cargo build --locked --release -p ferrox-cp \
     && rm -rf ferrox/src ferrox-cp/src
 
 # Copy the built UI so include_dir! can embed it
@@ -46,7 +46,7 @@ COPY --from=ui-builder /build/ferrox-cp/ui/dist ./ferrox-cp/ui/dist
 COPY ferrox-cp/src ./ferrox-cp/src
 COPY ferrox-cp/migrations ./ferrox-cp/migrations
 RUN touch ferrox-cp/src/main.rs \
-    && cargo build --release -p ferrox-cp
+    && cargo build --locked --release -p ferrox-cp
 
 # ── Stage 3: Runtime ──────────────────────────────────────────────────────────
 FROM debian:bookworm-slim

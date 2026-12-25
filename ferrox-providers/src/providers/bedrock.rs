@@ -11,9 +11,12 @@
 //! falling back to the standard AWS default credential chain when no explicit
 //! source is configured. See [`resolve_sdk_config`].
 
+use std::time::Duration;
+
 use async_trait::async_trait;
 use aws_config::Region;
 use aws_credential_types::provider::error::CredentialsError;
+use aws_sdk_bedrockruntime::config::timeout::TimeoutConfig;
 use aws_sdk_bedrockruntime::operation::RequestId;
 use aws_sdk_bedrockruntime::types::{
     AnyToolChoice, AutoToolChoice, CachePointBlock, CachePointType, ContentBlock,
@@ -27,12 +30,13 @@ use aws_smithy_types::{Blob, Document, Number};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::config::{AwsConfig, DefaultsConfig, ProviderConfig};
+use crate::config::{AwsConfig, DefaultsConfig, ProviderConfig, TimeoutsConfig};
 use crate::error::ProxyError;
 use crate::providers::anthropic_events::{
     make_final_chunk, make_reasoning_chunk, make_text_chunk, make_tool_call_args_chunk,
     make_tool_call_start_chunk,
 };
+use crate::providers::claude_model::accepted_sampling;
 use crate::providers::{ProviderAdapter, ProviderStream};
 use crate::types::{
     ChatCompletionRequest, ChatCompletionResponse, ChatMessage, Choice, ContentPart, FunctionCall,
@@ -44,17 +48,21 @@ use crate::types::{
 pub struct BedrockAdapter {
     name: String,
     client: aws_sdk_bedrockruntime::Client,
+    /// How long a stream may take to start.
+    ttfb: Duration,
 }
 
 impl BedrockAdapter {
     pub async fn new(
         cfg: &ProviderConfig,
-        _defaults: &DefaultsConfig,
+        defaults: &DefaultsConfig,
     ) -> Result<Self, anyhow::Error> {
+        let timeouts = cfg.timeouts.as_ref().unwrap_or(&defaults.timeouts);
         let sdk_config = resolve_sdk_config(cfg.aws.as_ref()).await;
         Ok(Self {
             name: cfg.name.clone(),
-            client: runtime_client(&sdk_config),
+            client: runtime_client(&sdk_config, timeouts),
+            ttfb: Duration::from_secs(timeouts.ttfb_secs),
         })
     }
 }
@@ -65,8 +73,21 @@ impl BedrockAdapter {
 /// and then fails over. Left on, the SDK's standard retry mode would retry
 /// throttling and 5xx inside every one of those attempts, multiplying the two
 /// policies and delaying failover.
-fn runtime_client(sdk_config: &aws_config::SdkConfig) -> aws_sdk_bedrockruntime::Client {
+///
+/// The operation timeout is the same generous outer bound the other adapters
+/// set. It ends when the response starts for a stream, and when the whole
+/// answer is there otherwise.
+fn runtime_client(
+    sdk_config: &aws_config::SdkConfig,
+    timeouts: &TimeoutsConfig,
+) -> aws_sdk_bedrockruntime::Client {
     let conf = aws_sdk_bedrockruntime::config::Builder::from(sdk_config)
+        .timeout_config(
+            TimeoutConfig::builder()
+                .connect_timeout(Duration::from_secs(timeouts.connect_secs))
+                .operation_timeout(Duration::from_secs(timeouts.ttfb_secs + 3600))
+                .build(),
+        )
         .retry_config(aws_sdk_bedrockruntime::config::retry::RetryConfig::disabled())
         .build();
     aws_sdk_bedrockruntime::Client::from_conf(conf)
@@ -209,7 +230,15 @@ impl ProviderAdapter for BedrockAdapter {
             call = call.tool_config(tc);
         }
 
+        // Bounds only the wait for the response to start, never the stream
+        // itself. Not set for `chat`, whose response starts once the whole
+        // answer has been generated.
+        let start_timeout = TimeoutConfig::builder().read_timeout(self.ttfb).build();
         let mut stream = call
+            .customize()
+            .config_override(
+                aws_sdk_bedrockruntime::config::Builder::new().timeout_config(start_timeout),
+            )
             .send()
             .await
             .map_err(|e| sdk_err(&self.name, e))?
@@ -615,21 +644,13 @@ fn image_format(media_type: &str) -> ImageFormat {
 
 /// Build the Converse `inferenceConfig`.
 ///
-/// Some Claude models reject `temperature` and `topP` set simultaneously, so
-/// `topP` is dropped whenever a temperature is also present for a Claude model
-/// (temperature takes precedence).
+/// Sampling parameters a Claude model rejects are left out, see
+/// [`accepted_sampling`].
 fn build_inference(req: &ChatCompletionRequest, model_id: &str) -> InferenceConfiguration {
     let mut ic = InferenceConfiguration::builder();
     ic = ic.max_tokens(req.max_tokens.unwrap_or(4096) as i32);
-    if let Some(t) = req.temperature {
-        ic = ic.temperature(t);
-    }
-    let drop_top_p = req.temperature.is_some() && model_id.contains("claude");
-    if let Some(p) = req.top_p
-        && !drop_top_p
-    {
-        ic = ic.top_p(p);
-    }
+    let (temperature, top_p) = accepted_sampling(model_id, req.temperature, req.top_p);
+    ic = ic.set_temperature(temperature).set_top_p(top_p);
     if let Some(stop) = &req.stop {
         let seqs = match stop {
             StopSequences::Single(v) => vec![v.clone()],
@@ -1222,6 +1243,16 @@ mod tests {
             ic.top_p().is_none(),
             "topP dropped for claude when temp set"
         );
+    }
+
+    #[test]
+    fn claude_4_7_plus_drops_sampling_parameters() {
+        let mut r = req(vec![text_msg("user", "hi")], false, None);
+        r.temperature = Some(0.5);
+        r.top_p = Some(0.9);
+        let ic = build_inference(&r, "global.anthropic.claude-sonnet-5-5");
+        assert!(ic.temperature().is_none());
+        assert!(ic.top_p().is_none());
     }
 
     #[test]

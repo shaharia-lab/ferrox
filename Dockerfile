@@ -21,14 +21,14 @@ RUN mkdir -p ferrox/src ferrox-cp/src ferrox-providers/src \
     && echo 'fn main() {}' > ferrox/src/main.rs \
     && echo 'fn main() {}' > ferrox-cp/src/main.rs \
     && : > ferrox-providers/src/lib.rs \
-    && cargo build --release -p ferrox \
+    && cargo build --locked --release -p ferrox \
     && rm -rf ferrox/src ferrox-cp/src ferrox-providers/src
 
 # Copy real source and rebuild only ferrox (deps already cached above)
 COPY ferrox-providers/src ./ferrox-providers/src
 COPY ferrox/src ./ferrox/src
 RUN touch ferrox/src/main.rs ferrox-providers/src/lib.rs \
-    && cargo build --release -p ferrox
+    && cargo build --locked --release -p ferrox
 
 # ── Stage 2: Runtime ──────────────────────────────────────────────────────────
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
