@@ -339,7 +339,7 @@ sequenceDiagram
         Up-->>C: response / SSE stream
     else all targets fail
         P->>P: try fallback chain
-        P-->>C: 502 Bad Gateway
+        P-->>C: 502, or the primary's error if there is no fallback
     end
 ```
 

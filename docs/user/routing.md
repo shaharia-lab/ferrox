@@ -14,11 +14,16 @@ flowchart TD
     F --> G{Fallback chain empty?}
     G -- no --> H[Try next fallback in order]
     H --> D
-    G -- yes --> I[Return 502 Bad Gateway]
+    G -- yes --> I[Return the error]
     B -- no, all open --> G
 ```
 
-One exception to the `502`: when the primary target failed because Ferrox had no usable [federated](providers.md#workload-identity-federation) or AWS credential, and the model has no fallback, the client gets a `503`.
+When no target could serve the request, the error the client gets depends on whether the model has a fallback chain:
+
+- **With fallbacks:** a `502`. The error of each target is in the log.
+- **Without fallbacks:** the primary target's own error, after retries. The provider's status and message are passed on (such as `429` or `503`), a timeout is a `504`, and a missing [federated](providers.md#workload-identity-federation) or AWS credential is a `503`. A connection that could not be made is a `502`.
+
+Once the circuit breaker is open, no request reaches the provider, so the client gets a `502` in both cases until the breaker lets a probe through.
 
 ## Classified aliases
 

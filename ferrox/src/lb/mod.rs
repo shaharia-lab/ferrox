@@ -178,6 +178,8 @@ pub(crate) mod test_support {
         BadRequest,
         /// An upstream 503: an error that fails over.
         Unavailable,
+        /// Any other upstream error status.
+        Status(u16),
         /// The gateway has no usable credential for the provider.
         NoCredential,
         /// Never answers.
@@ -194,6 +196,7 @@ pub(crate) mod test_support {
             let status = match self.reply {
                 Reply::BadRequest => 400,
                 Reply::Unavailable => 503,
+                Reply::Status(status) => status,
                 Reply::NoCredential => {
                     return Err(ProxyError::CredentialUnavailable {
                         provider: self.name.clone(),
