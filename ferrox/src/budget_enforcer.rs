@@ -81,7 +81,11 @@ impl RedisBudgetEnforcer {
 
 /// Lua script for atomic budget check + reservation.
 /// Checks if current + reserve <= budget; if so, increments and returns 1.
-/// Also sets TTL on first write.  Returns 0 if budget would be exceeded.
+/// Returns 0 if budget would be exceeded.
+///
+/// A counter without a TTL gets one even when the reservation is rejected. An
+/// earlier version of the reconciliation could leave such counters behind, and
+/// one that is over budget would otherwise block its client for good.
 const RESERVE_LUA: &str = r#"
 local key     = KEYS[1]
 local reserve = tonumber(ARGV[1])
@@ -89,29 +93,31 @@ local budget  = tonumber(ARGV[2])
 local ttl     = tonumber(ARGV[3])
 
 local current = tonumber(redis.call('GET', key) or "0")
-if current + reserve > budget then
-    return 0
+local allowed = current + reserve <= budget
+if allowed then
+    redis.call('INCRBY', key, reserve)
 end
-redis.call('INCRBY', key, reserve)
 if redis.call('TTL', key) == -1 then
     redis.call('EXPIRE', key, ttl)
 end
-return 1
+return allowed and 1 or 0
 "#;
 
 /// Lua script for reconciliation: adjusts the counter by a delta.
 /// delta > 0 means actual > reserved (under-estimated — add more).
 /// delta < 0 means actual < reserved (over-estimated — refund).
+///
+/// If the counter has expired, its period is over and there is nothing to
+/// adjust. The script never creates a counter or changes its TTL.
 const RECONCILE_LUA: &str = r#"
 local key   = KEYS[1]
 local delta = tonumber(ARGV[1])
 
-if delta == 0 then return 0 end
+if delta == 0 or redis.call('EXISTS', key) == 0 then return 0 end
 local new_val = redis.call('INCRBY', key, delta)
--- Prevent counter from going negative (safety guard)
+-- Prevent counter from going negative (safety guard). SET would drop the TTL.
 if new_val < 0 then
-    redis.call('SET', key, 0)
-    new_val = 0
+    new_val = redis.call('INCRBY', key, -new_val)
 end
 return new_val
 "#;
@@ -407,5 +413,92 @@ mod tests {
     #[tokio::test]
     async fn period_ttl_monthly() {
         assert_eq!(period_ttl_secs("monthly"), 86400 * 31);
+    }
+
+    // ── Tests against a real Redis ───────────────────────────────────────────
+    //
+    // TEST_REDIS_URL=redis://localhost:6379 \
+    //   cargo test -p ferrox redis_backend -- --ignored
+
+    mod redis_backend_tests {
+        use super::*;
+
+        const KEY: &str = "budget:c:daily";
+
+        async fn test_redis() -> (RedisBudgetEnforcer, deadpool_redis::Connection) {
+            let url = std::env::var("TEST_REDIS_URL").expect("TEST_REDIS_URL must be set");
+            let pool = deadpool_redis::Config::from_url(url)
+                .create_pool(Some(deadpool_redis::Runtime::Tokio1))
+                .unwrap();
+            let conn = pool.get().await.unwrap();
+            let prefix = format!("ferrox:test:{}:", uuid::Uuid::new_v4());
+            (RedisBudgetEnforcer::new(pool, prefix, false), conn)
+        }
+
+        /// The counter and its TTL in seconds; -2 when there is no counter.
+        async fn counter(
+            budget: &RedisBudgetEnforcer,
+            conn: &mut deadpool_redis::Connection,
+        ) -> (Option<i64>, i64) {
+            let key = format!("{}{KEY}", budget.key_prefix);
+            redis::pipe()
+                .get(&key)
+                .ttl(&key)
+                .query_async(conn)
+                .await
+                .unwrap()
+        }
+
+        #[tokio::test]
+        #[ignore = "needs Redis"]
+        async fn a_correction_adjusts_the_counter_and_keeps_its_ttl() {
+            let (budget, mut conn) = test_redis().await;
+            // Used more, used less, and a refund larger than the counter.
+            for (reserved, actual, want) in [(600, 700, 700), (600, 100, 800), (5000, 0, 0)] {
+                assert!(
+                    budget
+                        .reserve_tokens("c", "daily", 10_000, 600)
+                        .await
+                        .is_ok()
+                );
+                budget
+                    .reconcile_tokens("c", "daily", reserved, actual)
+                    .await;
+                let (used, ttl) = counter(&budget, &mut conn).await;
+                assert_eq!(used, Some(want));
+                assert!((86_000..=86_400).contains(&ttl), "{ttl}");
+            }
+        }
+
+        #[tokio::test]
+        #[ignore = "needs Redis"]
+        async fn a_correction_after_the_period_creates_no_counter() {
+            let (budget, mut conn) = test_redis().await;
+            for actual in [0, 1_000_000] {
+                budget.reconcile_tokens("c", "daily", 600, actual).await;
+                assert_eq!(counter(&budget, &mut conn).await, (None, -2));
+            }
+            assert!(budget.reserve_tokens("c", "daily", 1000, 600).await.is_ok());
+        }
+
+        #[tokio::test]
+        #[ignore = "needs Redis"]
+        async fn a_counter_left_without_a_ttl_gets_one() {
+            let (budget, mut conn) = test_redis().await;
+            let key = format!("{}{KEY}", budget.key_prefix);
+            let set = redis::cmd("SET").arg(&key).arg(5000).to_owned();
+            let _: () = set.query_async(&mut conn).await.unwrap();
+            assert_eq!(counter(&budget, &mut conn).await, (Some(5000), -1));
+
+            assert!(
+                budget
+                    .reserve_tokens("c", "daily", 1000, 600)
+                    .await
+                    .is_err()
+            );
+            let (used, ttl) = counter(&budget, &mut conn).await;
+            assert_eq!(used, Some(5000));
+            assert!((86_000..=86_400).contains(&ttl), "{ttl}");
+        }
     }
 }
