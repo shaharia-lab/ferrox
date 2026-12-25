@@ -188,7 +188,7 @@ pub async fn build_registry(
     Ok(registry)
 }
 
-// ── SSE parsing utility ──────────────────────────────────────────────────────
+// ── HTTP utilities ───────────────────────────────────────────────────────────
 
 /// Send `request` to `provider`, turning an HTTP error status into a
 /// [`ProxyError::ProviderError`] carrying the upstream's body.
