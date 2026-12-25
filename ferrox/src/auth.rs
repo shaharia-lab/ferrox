@@ -226,7 +226,11 @@ async fn validate_jwt(token: &str, state: &AppState) -> Result<AuthOutcome, Prox
     let mut validation = jsonwebtoken::Validation::new(alg);
     validation.set_issuer(&[&iss]);
     match &issuer_cfg.audience {
-        Some(aud) => validation.set_audience(&[aud]),
+        Some(aud) => {
+            validation.set_audience(&[aud]);
+            // `set_audience` alone lets a token without an `aud` claim pass.
+            validation.required_spec_claims.insert("aud".to_string());
+        }
         None => {
             validation.validate_aud = false;
         }
@@ -915,6 +919,43 @@ mod tests {
                 SECRET,
                 KID,
             );
+            assert!(validate_jwt(&token, &state).await.is_ok());
+        }
+
+        #[tokio::test]
+        async fn jwt_audience_can_be_a_list() {
+            let state = build_state(config_with_issuer(ISSUER, Some("ferrox"))).await;
+            let mut claims = valid_claims();
+
+            claims["aud"] = serde_json::json!(["another-service", "ferrox"]);
+            let token = make_jwt(claims.clone(), SECRET, KID);
+            assert!(validate_jwt(&token, &state).await.is_ok());
+
+            for aud in [
+                serde_json::json!(["another-service"]),
+                serde_json::json!([]),
+            ] {
+                claims["aud"] = aud;
+                let token = make_jwt(claims.clone(), SECRET, KID);
+                let err = validate_jwt(&token, &state).await.unwrap_err();
+                assert!(matches!(err, ProxyError::Unauthorized(_)));
+            }
+        }
+
+        #[tokio::test]
+        async fn jwt_without_audience_is_rejected_when_one_is_configured() {
+            let state = build_state(config_with_issuer(ISSUER, Some("ferrox"))).await;
+            let token = make_jwt(valid_claims(), SECRET, KID);
+            let err = validate_jwt(&token, &state).await.unwrap_err();
+            assert!(matches!(err, ProxyError::Unauthorized(_)));
+        }
+
+        #[tokio::test]
+        async fn jwt_audience_is_not_checked_when_none_is_configured() {
+            let state = build_state(config_with_issuer(ISSUER, None)).await;
+            let mut claims = valid_claims();
+            claims["aud"] = serde_json::json!("another-service");
+            let token = make_jwt(claims, SECRET, KID);
             assert!(validate_jwt(&token, &state).await.is_ok());
         }
 

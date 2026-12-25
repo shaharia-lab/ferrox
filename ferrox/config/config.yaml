@@ -261,7 +261,7 @@ models:
 # trusted_issuers:
 #   - issuer: "https://accounts.google.com"
 #     jwks_uri: "https://www.googleapis.com/oauth2/v3/certs"
-#     audience: "my-ferrox-gateway"    # optional; validated if present
+#     audience: "my-ferrox-gateway"    # optional; if set, tokens must have this `aud`
 #
 #   - issuer: "https://login.microsoftonline.com/<tenant>/v2.0"
 #     jwks_uri: "https://login.microsoftonline.com/<tenant>/discovery/v2.0/keys"
