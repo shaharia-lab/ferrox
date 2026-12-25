@@ -108,6 +108,7 @@ The control plane serves a React single-page application at `/`.  After starting
 | Dashboard | `/` | Active client count, active key count, recent audit events |
 | Clients | `/clients` | Create clients, copy API key (shown once), revoke |
 | Client detail | `/clients/:id` | Token usage chart, per-client audit log |
+| Partners | `/partners` | Register partners that [exchange their own tokens](../user/external-issuers.md), disable and delete them |
 | Signing keys | `/signing-keys` | Rotate keys, view active/retiring/retired status |
 | Audit log | `/audit` | Filter by client, event type, date range |
 

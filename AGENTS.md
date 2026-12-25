@@ -128,6 +128,7 @@ Project-scoped agents live in `.claude/agents/`. Invoke with `@<name>` in any Cl
 | Codex CLI via `/v1/responses` | `docs/user/codex-cli.md` |
 | Routing strategies & failover | `docs/user/routing.md` |
 | Virtual keys & rate limiting | `docs/user/virtual-keys.md` |
+| Partners & services that sign their own JWTs | `docs/user/external-issuers.md` |
 | API endpoint reference | `docs/user/api-reference.md` |
 | Metrics, tracing, logging | `docs/user/observability.md` |
 | System design & request flow | `docs/developer/architecture.md` |

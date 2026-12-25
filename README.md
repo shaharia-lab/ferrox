@@ -160,6 +160,7 @@ curl http://localhost:8080/v1/chat/completions \
 | [Quick Start](docs/user/quickstart.md) | Get running in 5 minutes |
 | [Configuration](docs/user/configuration.md) | Full config reference |
 | [Providers](docs/user/providers.md) | Anthropic, OpenAI, Gemini, Bedrock setup |
+| [Tokens from other platforms](docs/user/external-issuers.md) | Accept JWTs of partners and services, with limits |
 | [GLM & Kimi in Claude Code](docs/user/coding-plans-in-claude-code.md) | Use Z.AI / Moonshot coding plans from Claude Code |
 | [Codex CLI](docs/user/codex-cli.md) | Run Codex CLI on any provider via `/v1/responses` |
 | [Routing](docs/user/routing.md) | Strategies, failover, circuit breakers |

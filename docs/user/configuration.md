@@ -349,6 +349,8 @@ Each `issuer` can be listed only once.
 
 ### Issuer policies
 
+To choose between a policy and token exchange, see [Tokens from other platforms](external-issuers.md).
+
 With `trust_claims: true`, an issuer decides itself what its tokens may do, and a missing limit means unlimited. Use this only for issuers you control, such as ferrox-cp. For any other issuer, set `trust_claims: false` and a `policy`. Its tokens can then lower the limits, but never raise them.
 
 ```yaml
