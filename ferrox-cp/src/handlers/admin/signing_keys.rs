@@ -176,16 +176,17 @@ mod tests {
     const ADMIN_KEY: &str = "test-admin-key-for-sk-tests";
 
     fn make_state(pool: sqlx::PgPool) -> CpState {
-        CpState {
-            db: pool,
-            config: Arc::new(CpConfig {
+        CpState::new(
+            pool,
+            Arc::new(CpConfig {
                 database_url: String::new(),
                 cp_issuer: "https://ferrox-cp".to_string(),
                 cp_encryption_key: hex::encode(crate::crypto::encrypt::test_key()),
                 admin_key: ADMIN_KEY.to_string(),
                 port: 9090,
             }),
-        }
+        )
+        .unwrap()
     }
 
     async fn insert_signing_key(pool: &sqlx::PgPool) -> String {

@@ -691,16 +691,17 @@ mod tests {
     const ADMIN_KEY: &str = "test-admin-key-for-unit-tests";
 
     fn make_state(pool: sqlx::PgPool) -> CpState {
-        CpState {
-            db: pool,
-            config: Arc::new(CpConfig {
+        CpState::new(
+            pool,
+            Arc::new(CpConfig {
                 database_url: String::new(),
                 cp_issuer: "https://ferrox-cp".to_string(),
                 cp_encryption_key: "0".repeat(64),
                 admin_key: ADMIN_KEY.to_string(),
                 port: 9090,
             }),
-        }
+        )
+        .unwrap()
     }
 
     fn admin_request(method: &str, uri: &str, body: Option<&str>) -> Request<Body> {

@@ -1310,6 +1310,7 @@ dependencies = [
  "bcrypt",
  "chrono",
  "ferrox-budget",
+ "ferrox-jwks",
  "hex",
  "include_dir",
  "jsonwebtoken",

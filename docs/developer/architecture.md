@@ -73,7 +73,7 @@ The single binary exposes four concerns on the same port (`CP_PORT`, default `90
 
 | Path prefix | Auth | Description |
 |---|---|---|
-| `/.well-known/`, `/token`, `/healthz` | none / client key | Public API |
+| `/.well-known/`, `/token`, `/healthz` | none / client key / partner token | Public API |
 | `/api/*` | `CP_ADMIN_KEY` Bearer | Admin REST API |
 | `/` (everything else) | — | Embedded React SPA |
 
@@ -102,10 +102,10 @@ Three HTTP endpoints served by an axum router on `CP_PORT` (default `9090`):
 | Endpoint | Auth | Description |
 |---|---|---|
 | `GET /.well-known/jwks.json` | None | Active public keys in JWKS format; `Cache-Control: max-age=300` |
-| `POST /token` | Bearer `sk-cp-<key>` | Exchange API key for a signed JWT |
+| `POST /token` | Bearer `sk-cp-<key>`, or a partner's JWT in the form | Exchange an API key or a partner's token for a signed JWT |
 | `GET /healthz` | None | DB connectivity probe; `503` if unreachable |
 
-**Token issuance flow (`POST /token`):**
+**Token issuance flow (`POST /token` with a client API key):**
 
 1. Extract `sk-cp-<key>` from `Authorization: Bearer`
 2. Look up client by 8-char key prefix (fast indexed lookup)
@@ -114,6 +114,18 @@ Three HTTP endpoints served by an axum router on `CP_PORT` (default `9090`):
 5. Decrypt active signing key (AES-256-GCM), build `JwtSigner`, sign JWT
 6. Write `token_issued` audit log entry (non-fatal if this fails)
 7. Return `{access_token, token_type, expires_in}`
+
+**Token exchange flow (`POST /token` with the token exchange `grant_type`, RFC 8693):**
+
+1. Read the form (at most 64 KB) and check its parameters
+2. Read `iss` from the partner's token, not verified yet, and find the enabled partner in `federated_issuers`
+3. Get the key from the shared key cache (`ferrox-jwks`), which fetches the partner's keys if needed
+4. Verify the signature, `iss`, `aud`, `exp` and `nbf`, then compare `sub` with `allowed_subjects`
+5. Check that the linked client is active
+6. Sign a JWT for the client as above, with the partner's `iss` and `sub` in the `act` claim. It never outlives the partner's token
+7. Write a `token_issued` audit entry with the partner's issuer and subject. If this fails, no token is returned
+
+The caller gets one general error for every refused token. The reason is only in the log.
 
 ### Crypto core
 
@@ -124,7 +136,7 @@ The crypto layer (`ferrox-cp/src/crypto/`) provides three capabilities:
 | `keys` | Generate RSA-2048 keypairs; exports private key as PKCS#1 DER, public key as SubjectPublicKeyInfo DER |
 | `encrypt` | AES-256-GCM encrypt/decrypt; stored blob format is `[12-byte nonce][ciphertext+tag]` |
 | `jwks` | Convert a DER public key to a JWK object (RFC 7517) for the JWKS endpoint |
-| `jwt` | `JwtSigner` — signs JWTs for clients; claims include `ferrox.allowed_models`, `ferrox.rate_limit`, `ferrox.client_id`, `ferrox.token_budget`, `ferrox.budget_period` |
+| `jwt` | `JwtSigner` — signs JWTs for clients; claims include `ferrox.allowed_models`, `ferrox.rate_limit`, `ferrox.client_id`, `ferrox.token_budget`, `ferrox.budget_period`, and `act` for an exchanged token |
 
 **Private key storage pipeline:**
 
@@ -166,7 +178,8 @@ ferrox-cp/src/
   handlers/
     health.rs         GET /healthz
     jwks.rs           GET /.well-known/jwks.json
-    token.rs          POST /token
+    token.rs          POST /token; issues tokens for both ways
+    token_exchange.rs checks the token of a partner (RFC 8693)
     admin/
       clients.rs      CRUD + revoke + usage + budget + reactivate
       signing_keys.rs list + rotate

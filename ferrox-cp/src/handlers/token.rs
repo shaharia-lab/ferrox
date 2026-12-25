@@ -1,20 +1,27 @@
 use axum::Json;
+use axum::body::Body;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use tracing::{error, info, warn};
 use utoipa::ToSchema;
 
 use crate::crypto::encrypt::decrypt_private_key;
-use crate::crypto::jwt::JwtSigner;
+use crate::crypto::jwt::{Actor, JwtSigner};
 use crate::db::audit_repo::AuditRepository;
 use crate::db::client_repo::ClientRepository;
-use crate::db::models::AuditEvent;
+use crate::db::models::{AuditEvent, Client};
 use crate::db::signing_key_repo::SigningKeyRepository;
 use crate::error::CpError;
+use crate::handlers::token_exchange::{self, Form, OAuthFailure};
 use crate::state::CpState;
 
 const API_KEY_PREFIX: &str = "sk-cp-";
+
+/// Largest form to read. A partner's token has a few kilobytes at most.
+const MAX_FORM_BYTES: usize = 64 * 1024;
 
 /// A pre-computed bcrypt hash used as a dummy target when no client is found
 /// for a given key prefix.  Running bcrypt against it on every miss ensures
@@ -28,6 +35,10 @@ const DUMMY_HASH: &str = "$2b$12$Ei1YpGUfDLEH.8ZhFDcKMucYanSmS6.v.roB0DEjxFKnKhM
 pub struct TokenResponse {
     /// Signed RS256 JWT, verifiable against `/.well-known/jwks.json`.
     pub access_token: String,
+    /// Only for an exchanged partner token.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "urn:ietf:params:oauth:token-type:access_token")]
+    pub issued_token_type: Option<&'static str>,
     #[schema(example = "Bearer")]
     pub token_type: &'static str,
     /// Seconds until the token expires.
@@ -42,19 +53,27 @@ pub struct ErrorResponse {
 
 /// `POST /token`
 ///
-/// Exchanges a static client API key for a short-lived JWT.
+/// Issues a short-lived JWT for the gateway, in one of two ways:
 ///
-/// The request must carry `Authorization: Bearer sk-cp-<key>`.
-/// The key is verified with bcrypt against the stored hash; on success a
-/// signed JWT is returned and an audit log entry is written.
+/// - For a client API key, sent as `Authorization: Bearer sk-cp-<key>`. A
+///   `grant_type` is not needed, and can only be `client_credentials`.
+/// - For the JWT of a registered partner, sent as a form (RFC 8693). The new token
+///   has the limits of the client linked to the partner.
 #[utoipa::path(
     post,
     path = "/token",
     tag = "Auth",
-    security(("client_key_auth" = [])),
+    security(("client_key_auth" = []), ()),
+    request_body(
+        content = TokenExchangeRequest,
+        content_type = "application/x-www-form-urlencoded",
+        description = "Only to exchange a partner's token. Without a `grant_type`, or with `client_credentials`, the client API key is used."
+    ),
     responses(
         (status = 200, description = "Short-lived JWT for the gateway", body = TokenResponse),
+        (status = 400, description = "Token exchange refused", body = OAuthError),
         (status = 401, description = "Missing, malformed, invalid or revoked client API key", body = ApiError),
+        (status = 413, description = "The form is too large", body = OAuthError),
         (status = 500, description = "Internal failure", body = ApiError),
         (status = 503, description = "No active signing key", body = ApiError),
     )
@@ -62,9 +81,34 @@ pub struct ErrorResponse {
 pub async fn token_handler(
     State(state): State<CpState>,
     headers: HeaderMap,
-) -> Result<Json<TokenResponse>, (StatusCode, Json<ErrorResponse>)> {
+    body: Body,
+) -> Response {
+    let mut response = match read_grant(&headers, body).await {
+        Ok(Some(form)) => token_exchange::exchange(&state, &headers, form)
+            .await
+            .map(Json)
+            .into_response(),
+        Ok(None) => client_key_token(&state, &headers)
+            .await
+            .map(Json)
+            .into_response(),
+        Err(e) => e.into_response(),
+    };
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// Exchanges a static client API key for a short-lived JWT.
+///
+/// The key is verified with bcrypt against the stored hash.
+async fn client_key_token(
+    state: &CpState,
+    headers: &HeaderMap,
+) -> Result<TokenResponse, (StatusCode, Json<ErrorResponse>)> {
     // ── 1. Extract and validate the Bearer token ────────────────────────────
-    let raw_key = extract_bearer_key(&headers)?;
+    let raw_key = extract_bearer_key(headers)?;
 
     if !raw_key.starts_with(API_KEY_PREFIX) {
         return Err(unauthorized("invalid API key format"));
@@ -111,93 +155,143 @@ pub async fn token_handler(
     };
 
     // ── 4. Guard against revoked clients ───────────────────────────────────
-    if !client.active || client.revoked_at.is_some() {
+    if !can_get_tokens(&client) {
         warn!(client = %client.name, "token request for revoked client");
         return Err(unauthorized("client is revoked"));
     }
 
-    // ── 5. Load the newest active signing key and build a JwtSigner ────────
-    let key_repo = SigningKeyRepository::new(&state.db);
-    let signing_key = match key_repo.get_newest_active().await {
-        Ok(Some(k)) => k,
-        Ok(None) => {
-            error!("no active signing key available");
-            return Err((
+    // ── 5. Sign the token ───────────────────────────────────────────────────
+    issue_token(state, &client, None)
+        .await
+        .map_err(|e| match e {
+            IssueError::NoSigningKey => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(ErrorResponse {
                     error: "service_unavailable",
                     message: "no active signing key".to_string(),
                 }),
-            ));
+            ),
+            IssueError::Internal => internal_error(),
+        })
+}
+
+/// Why no token was issued. The cause is already in the log.
+pub(super) enum IssueError {
+    NoSigningKey,
+    Internal,
+}
+
+/// The partner token that a new token is issued for.
+pub(super) struct Exchanged {
+    pub act: Actor,
+    /// When the partner's token expires, in Unix seconds.
+    pub expires_at: i64,
+}
+
+pub(super) fn can_get_tokens(client: &Client) -> bool {
+    client.active && client.revoked_at.is_none()
+}
+
+/// Sign a token for `client` with the newest active key, and record it in the
+/// audit log.
+pub(super) async fn issue_token(
+    state: &CpState,
+    client: &Client,
+    exchanged: Option<Exchanged>,
+) -> Result<TokenResponse, IssueError> {
+    let internal = |what: &'static str| {
+        move |e: CpError| {
+            error!(error = %e, "{what}");
+            IssueError::Internal
+        }
+    };
+    let signing_key = match SigningKeyRepository::new(&state.db)
+        .get_newest_active()
+        .await
+    {
+        Ok(Some(k)) => k,
+        Ok(None) => {
+            error!("no active signing key available");
+            return Err(IssueError::NoSigningKey);
         }
         Err(e) => {
             error!(error = %e, "failed to load signing key");
-            return Err(internal_error());
+            return Err(IssueError::Internal);
         }
     };
-
-    let enc_key = match crate::parse_encryption_key(&state.config.cp_encryption_key) {
-        Ok(k) => k,
-        Err(e) => {
-            error!(error = %e, "failed to parse encryption key");
-            return Err(internal_error());
-        }
-    };
-    let private_key_der = match decrypt_private_key(&signing_key.private_key, &enc_key) {
-        Ok(k) => k,
-        Err(e) => {
-            error!(error = %e, "failed to decrypt signing key");
-            return Err(internal_error());
-        }
-    };
-
-    let signer = match JwtSigner::new(
+    let enc_key = crate::parse_encryption_key(&state.config.cp_encryption_key)
+        .map_err(internal("failed to parse encryption key"))?;
+    let private_key_der = decrypt_private_key(&signing_key.private_key, &enc_key)
+        .map_err(internal("failed to decrypt signing key"))?;
+    let signer = JwtSigner::new(
         &signing_key,
         &private_key_der,
         state.config.cp_issuer.clone(),
-    ) {
-        Ok(s) => s,
-        Err(CpError::JwtSigning(msg)) => {
-            error!(error = %msg, "failed to create JWT signer");
-            return Err(internal_error());
-        }
-        Err(e) => {
-            error!(error = %e, "unexpected error creating JWT signer");
-            return Err(internal_error());
-        }
-    };
+    )
+    .map_err(internal("failed to create JWT signer"))?;
 
-    // ── 6. Sign the token ───────────────────────────────────────────────────
-    let signed = match signer.sign(&client) {
-        Ok(t) => t,
-        Err(e) => {
-            error!(error = %e, client = %client.name, "JWT signing failed");
-            return Err(internal_error());
-        }
-    };
+    let not_after = exchanged.as_ref().map_or(i64::MAX, |e| e.expires_at);
+    let act = exchanged.map(|e| e.act);
+    let signed = signer
+        .sign_until(client, not_after, act.clone())
+        .map_err(internal("JWT signing failed"))?;
 
-    // ── 7. Write audit log ──────────────────────────────────────────────────
-    let expires_at = signed.expires_at;
-    let jti = signed.jti.clone();
-    let audit_repo = AuditRepository::new(&state.db);
-    let audit_meta = serde_json::json!({ "jti": jti, "exp": expires_at });
-    if let Err(e) = audit_repo
+    let mut audit_meta = serde_json::json!({ "jti": signed.jti, "exp": signed.expires_at });
+    if let Some(act) = &act {
+        audit_meta["issuer"] = act.iss.clone().into();
+        audit_meta["subject"] = act.sub.clone().into();
+    }
+    if let Err(e) = AuditRepository::new(&state.db)
         .record(Some(client.id), &AuditEvent::TokenIssued, Some(&audit_meta))
         .await
     {
-        // Audit failure is non-fatal — log and continue.
         error!(error = %e, "failed to write audit log entry");
+        // Without the entry, nobody could tell which partner got this token.
+        if act.is_some() {
+            return Err(IssueError::Internal);
+        }
     }
+    info!(client = %client.name, jti = %signed.jti, exchanged = act.is_some(), "token issued");
 
-    let expires_in = expires_at - chrono::Utc::now().timestamp();
-
-    info!(client = %client.name, jti = %signed.jti, "token issued");
-
-    Ok(Json(TokenResponse {
+    Ok(TokenResponse {
         access_token: signed.token,
+        issued_token_type: act.is_some().then_some(token_exchange::ACCESS_TOKEN_TYPE),
         token_type: "Bearer",
-        expires_in,
-    }))
+        expires_in: signed.expires_at - chrono::Utc::now().timestamp(),
+    })
+}
+
+/// The form of a request that names a `grant_type` other than
+/// `client_credentials`. Any other request uses a client API key, and the rest of
+/// its body is ignored.
+async fn read_grant(headers: &HeaderMap, body: Body) -> Result<Option<Form>, OAuthFailure> {
+    let is_form = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|v| {
+            v.trim()
+                .eq_ignore_ascii_case("application/x-www-form-urlencoded")
+        });
+    if !is_form {
+        return Ok(None);
+    }
+    let body = axum::body::to_bytes(body, MAX_FORM_BYTES)
+        .await
+        .map_err(|_| {
+            token_exchange::failure(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "invalid_request",
+                "The request is too large or was not received completely",
+            )
+        })?;
+    let form: Form = url::form_urlencoded::parse(&body).into_owned().collect();
+    // OAuth libraries send `client_credentials` with a client's own key. An empty
+    // parameter counts as missing.
+    let other_grant = form.iter().any(|(name, value)| {
+        name == "grant_type" && !value.is_empty() && value != "client_credentials"
+    });
+    Ok(other_grant.then_some(form))
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -239,8 +333,7 @@ fn internal_error() -> (StatusCode, Json<ErrorResponse>) {
 mod tests {
     use super::*;
     use axum::Router;
-    use axum::body::Body;
-    use axum::http::{Request, StatusCode};
+    use axum::http::Request;
     use axum::routing::post;
     use std::sync::Arc;
     use tower::ServiceExt;
@@ -250,16 +343,17 @@ mod tests {
     use crate::crypto::keys::generate_keypair;
 
     fn make_state(pool: sqlx::PgPool) -> CpState {
-        CpState {
-            db: pool,
-            config: Arc::new(CpConfig {
+        CpState::new(
+            pool,
+            Arc::new(CpConfig {
                 database_url: String::new(),
                 cp_issuer: "https://ferrox-cp".to_string(),
                 cp_encryption_key: hex::encode(crate::crypto::encrypt::test_key()),
                 admin_key: "secret".to_string(),
                 port: 9090,
             }),
-        }
+        )
+        .unwrap()
     }
 
     /// Insert an active signing key into the pool with the test encryption key.

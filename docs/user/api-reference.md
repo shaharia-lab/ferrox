@@ -718,6 +718,51 @@ No authentication required.
 curl http://localhost:9090/openapi.json | jq .
 ```
 
+### POST /token
+
+Returns a short-lived JWT for the gateway. There are two ways to call it. Responses are never cached (`Cache-Control: no-store`).
+
+**With a client API key**. A `grant_type` is not needed; OAuth libraries can send `client_credentials`:
+
+```bash
+curl -X POST http://localhost:9090/token -H "Authorization: Bearer sk-cp-..."
+```
+
+```json
+{ "access_token": "<JWT>", "token_type": "Bearer", "expires_in": 900 }
+```
+
+**With the JWT of a [registered partner](#apifederated-issuers)**, as a token exchange ([RFC 8693](https://www.rfc-editor.org/rfc/rfc8693)):
+
+```bash
+curl -X POST http://localhost:9090/token \
+  -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
+  -d subject_token_type=urn:ietf:params:oauth:token-type:jwt \
+  --data-urlencode "subject_token=$PARTNER_JWT"
+```
+
+```json
+{
+  "access_token": "<JWT>",
+  "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+  "token_type": "Bearer",
+  "expires_in": 600
+}
+```
+
+The new token has the limits and budget of the client linked to the partner, and its usage counts for that client. It expires after the client's `token_ttl_seconds`, or together with the partner's token if that is earlier. Its `act` claim holds the partner's `iss` and `sub`.
+
+The partner's token needs the claims `iss`, `aud`, `sub` and `exp`, and `nbf` is respected if present. It can be exchanged more than once until it expires.
+
+Errors have the format of RFC 6749, with status `400`:
+
+| `error` | Reason |
+|---------|--------|
+| `unsupported_grant_type` | A `grant_type` other than `client_credentials` and the token exchange |
+| `invalid_request` | A missing, repeated or unsupported parameter, or the partner's token was not accepted |
+
+For a token that is not accepted, the answer never says why. The reason is in the log of the control plane. `actor_token`, `audience`, `resource`, `scope`, client credentials and an `Authorization` header are not supported in a token exchange.
+
 ### GET /api/clients/:id/usage
 
 Returns aggregated token usage for a client over the last 24h, 7d, and 30d.
@@ -775,7 +820,7 @@ A client that was revoked for exceeding its token budget (`revoked_for_budget` i
 
 ### /api/federated-issuers
 
-Register partners that sign their own JWTs. Each partner is linked to an existing client, whose limits and budget apply. Registering a partner has no effect on requests yet: exchanging a partner's token for a Ferrox token is not available so far.
+Register partners that sign their own JWTs. Each partner is linked to an existing client, whose limits and budget apply. A partner can then [exchange its tokens](#post-token) for Ferrox tokens. Disabling or deleting a partner stops that at once; tokens that were already issued stay valid until they expire.
 
 | Request | Description |
 |---------|-------------|

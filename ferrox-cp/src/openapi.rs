@@ -10,6 +10,8 @@
 use std::sync::LazyLock;
 
 use serde::Serialize;
+use utoipa::openapi::Required;
+use utoipa::openapi::path::PathItemType;
 use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi, ToSchema};
 
@@ -64,6 +66,23 @@ impl Modify for SecurityAddon {
     }
 }
 
+/// A client with an API key calls `POST /token` without a body. `utoipa` can only
+/// say so with an `Option`, which would allow a body of `null` instead.
+struct OptionalTokenForm;
+
+impl Modify for OptionalTokenForm {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        openapi
+            .paths
+            .paths
+            .get_mut("/token")
+            .and_then(|path| path.operations.get_mut(&PathItemType::Post))
+            .and_then(|operation| operation.request_body.as_mut())
+            .expect("the token route has a form")
+            .required = Some(Required::False);
+    }
+}
+
 #[derive(OpenApi)]
 #[openapi(
     info(
@@ -108,11 +127,13 @@ impl Modify for SecurityAddon {
         crate::handlers::admin::federated_issuers::UpdateFederatedIssuerRequest,
         crate::db::models::FederatedIssuer,
         crate::handlers::token::TokenResponse,
+        crate::handlers::token_exchange::TokenExchangeRequest,
+        crate::handlers::token_exchange::OAuthError,
         crate::handlers::jwks::JwksResponse,
         crate::crypto::jwks::Jwk,
         crate::handlers::health::HealthResponse,
     )),
-    modifiers(&SecurityAddon),
+    modifiers(&SecurityAddon, &OptionalTokenForm),
     tags(
         (name = "Clients", description = "API client CRUD, usage and budgets (admin key)"),
         (name = "Signing keys", description = "JWT signing-key listing and rotation (admin key)"),

@@ -437,16 +437,17 @@ mod tests {
 
     impl Cp {
         async fn new(pool: sqlx::PgPool) -> Self {
-            let state = CpState {
-                db: pool.clone(),
-                config: Arc::new(CpConfig {
+            let state = CpState::new(
+                pool.clone(),
+                Arc::new(CpConfig {
                     database_url: String::new(),
                     cp_issuer: "https://ferrox-cp".to_string(),
                     cp_encryption_key: "0".repeat(64),
                     admin_key: ADMIN_KEY.to_string(),
                     port: 9090,
                 }),
-            };
+            )
+            .unwrap();
             let models = ["*".to_string()];
             let client_id = ClientRepository::new(&pool)
                 .create("c", None, "pfx", "hash", &models, 10, 5, 900, None, None)
