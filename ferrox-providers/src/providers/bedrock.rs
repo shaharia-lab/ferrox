@@ -38,7 +38,7 @@ use crate::providers::anthropic_events::{
 };
 use crate::providers::claude_model::accepted_sampling;
 use crate::providers::stream_limits::{StreamLimits, next_within};
-use crate::providers::{ProviderAdapter, ProviderStream};
+use crate::providers::{ProviderAdapter, ProviderStream, parse_retry_after};
 use crate::types::{
     ChatCompletionRequest, ChatCompletionResponse, ChatMessage, Choice, ContentPart, FunctionCall,
     MessageContent, StopSequences, ToolCall, Usage,
@@ -1076,10 +1076,15 @@ where
             message: "AWS credentials could not be loaded".to_string(),
         };
     }
+    let retry_after = e
+        .raw_response()
+        .and_then(|r| r.headers().get("retry-after"))
+        .and_then(parse_retry_after);
     let provider_error = |status: u16, message: String| ProxyError::ProviderError {
         provider: provider.to_string(),
         status,
         message,
+        retry_after,
     };
     match &e {
         SdkError::ServiceError(_) | SdkError::ResponseError(_) => {
