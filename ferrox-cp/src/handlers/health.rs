@@ -51,16 +51,17 @@ mod tests {
     use crate::config::CpConfig;
 
     fn make_state(pool: sqlx::PgPool) -> CpState {
-        CpState {
-            db: pool,
-            config: Arc::new(CpConfig {
+        CpState::new(
+            pool,
+            Arc::new(CpConfig {
                 database_url: String::new(),
                 cp_issuer: "https://ferrox-cp".to_string(),
                 cp_encryption_key: "a".repeat(64),
                 admin_key: "secret".to_string(),
                 port: 9090,
             }),
-        }
+        )
+        .unwrap()
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]

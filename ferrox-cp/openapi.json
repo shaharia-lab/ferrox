@@ -1478,8 +1478,19 @@
           "Auth"
         ],
         "summary": "`POST /token`",
-        "description": "Exchanges a static client API key for a short-lived JWT.\n\nThe request must carry `Authorization: Bearer sk-cp-<key>`.\nThe key is verified with bcrypt against the stored hash; on success a\nsigned JWT is returned and an audit log entry is written.",
+        "description": "Issues a short-lived JWT for the gateway, in one of two ways:\n\n- For a client API key, sent as `Authorization: Bearer sk-cp-<key>`. A\n`grant_type` is not needed, and can only be `client_credentials`.\n- For the JWT of a registered partner, sent as a form (RFC 8693). The new token\nhas the limits of the client linked to the partner.",
         "operationId": "token_handler",
+        "requestBody": {
+          "description": "Only to exchange a partner's token. Without a `grant_type`, or with `client_credentials`, the client API key is used.",
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenExchangeRequest"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
           "200": {
             "description": "Short-lived JWT for the gateway",
@@ -1491,12 +1502,32 @@
               }
             }
           },
+          "400": {
+            "description": "Token exchange refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Missing, malformed, invalid or revoked client API key",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The form is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthError"
                 }
               }
             }
@@ -1525,7 +1556,8 @@
         "security": [
           {
             "client_key_auth": []
-          }
+          },
+          {}
         ]
       }
     }
@@ -1980,6 +2012,23 @@
           }
         }
       },
+      "OAuthError": {
+        "type": "object",
+        "description": "An error in the format of RFC 6749.",
+        "required": [
+          "error",
+          "error_description"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "example": "invalid_request"
+          },
+          "error_description": {
+            "type": "string"
+          }
+        }
+      },
       "SigningKeyResponse": {
         "type": "object",
         "description": "Public metadata for a signing key — no key material.",
@@ -2010,6 +2059,34 @@
           }
         }
       },
+      "TokenExchangeRequest": {
+        "type": "object",
+        "description": "The form of a token exchange.",
+        "required": [
+          "grant_type",
+          "subject_token",
+          "subject_token_type"
+        ],
+        "properties": {
+          "grant_type": {
+            "type": "string",
+            "example": "urn:ietf:params:oauth:grant-type:token-exchange"
+          },
+          "requested_token_type": {
+            "type": "string",
+            "description": "Only `urn:ietf:params:oauth:token-type:access_token`, the default.",
+            "nullable": true
+          },
+          "subject_token": {
+            "type": "string",
+            "description": "The partner's JWT."
+          },
+          "subject_token_type": {
+            "type": "string",
+            "example": "urn:ietf:params:oauth:token-type:jwt"
+          }
+        }
+      },
       "TokenResponse": {
         "type": "object",
         "required": [
@@ -2026,6 +2103,12 @@
             "type": "integer",
             "format": "int64",
             "description": "Seconds until the token expires."
+          },
+          "issued_token_type": {
+            "type": "string",
+            "description": "Only for an exchanged partner token.",
+            "example": "urn:ietf:params:oauth:token-type:access_token",
+            "nullable": true
           },
           "token_type": {
             "type": "string",

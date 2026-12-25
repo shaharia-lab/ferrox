@@ -74,10 +74,7 @@ async fn main() -> anyhow::Result<()> {
     // Ensure at least one active signing key exists.
     seed_signing_key(&db, &encryption_key).await?;
 
-    let state = CpState {
-        db,
-        config: config.clone(),
-    };
+    let state = CpState::new(db, config.clone())?;
 
     // Spawn background task: retire signing keys whose scheduled retirement
     // timestamp has passed.  Runs every 60 seconds.
@@ -247,16 +244,19 @@ mod tests {
     /// The full router over a lazy pool that never connects — testable without
     /// a database for routes that answer before touching it.
     fn router_without_db() -> Router {
-        build_router(CpState {
-            db: sqlx::PgPool::connect_lazy("postgres://unused@localhost/unused").unwrap(),
-            config: Arc::new(CpConfig {
-                database_url: String::new(),
-                cp_issuer: "https://ferrox-cp".to_string(),
-                cp_encryption_key: "0".repeat(64),
-                admin_key: "test-admin-key".to_string(),
-                port: 9090,
-            }),
-        })
+        build_router(
+            CpState::new(
+                sqlx::PgPool::connect_lazy("postgres://unused@localhost/unused").unwrap(),
+                Arc::new(CpConfig {
+                    database_url: String::new(),
+                    cp_issuer: "https://ferrox-cp".to_string(),
+                    cp_encryption_key: "0".repeat(64),
+                    admin_key: "test-admin-key".to_string(),
+                    port: 9090,
+                }),
+            )
+            .unwrap(),
+        )
     }
 
     /// Ties the schema's per-route security to the real router: every operation

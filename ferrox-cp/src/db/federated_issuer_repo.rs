@@ -93,6 +93,15 @@ impl<'a> FederatedIssuerRepository<'a> {
             .map_err(RepoError::Database)
     }
 
+    /// Find the enabled partner whose tokens have this `iss`.
+    pub async fn find_enabled(&self, issuer: &str) -> Result<Option<FederatedIssuer>, RepoError> {
+        sqlx::query_as("SELECT * FROM federated_issuers WHERE issuer = $1 AND enabled")
+            .bind(issuer)
+            .fetch_optional(self.db)
+            .await
+            .map_err(RepoError::Database)
+    }
+
     pub async fn list(&self, limit: i64, offset: i64) -> Result<Vec<FederatedIssuer>, RepoError> {
         sqlx::query_as("SELECT * FROM federated_issuers ORDER BY name LIMIT $1 OFFSET $2")
             .bind(limit)

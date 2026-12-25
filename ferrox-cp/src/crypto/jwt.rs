@@ -52,6 +52,16 @@ struct Claims {
     iat: i64,
     jti: String,
     ferrox: FerroxClaim,
+    /// Who the token was issued to, if a partner's token was exchanged for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    act: Option<Actor>,
+}
+
+/// The caller behind an exchanged token: the `act` claim of RFC 8693.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Actor {
+    pub iss: String,
+    pub sub: String,
 }
 
 /// Signs JWTs for control-plane clients.
@@ -82,9 +92,21 @@ impl JwtSigner {
     }
 
     /// Sign a JWT for `client`.  The token is valid for `client.token_ttl_seconds`.
+    #[cfg(test)]
     pub fn sign(&self, client: &Client) -> Result<SignedToken, CpError> {
+        self.sign_until(client, i64::MAX, None)
+    }
+
+    /// Sign a JWT for `client` that expires after `client.token_ttl_seconds`, or
+    /// at `not_after` if that is earlier.
+    pub fn sign_until(
+        &self,
+        client: &Client,
+        not_after: i64,
+        act: Option<Actor>,
+    ) -> Result<SignedToken, CpError> {
         let now = Utc::now().timestamp();
-        let expires_at = now + i64::from(client.token_ttl_seconds);
+        let expires_at = not_after.min(now + i64::from(client.token_ttl_seconds));
         let jti = Uuid::new_v4().to_string();
 
         let claims = Claims {
@@ -109,6 +131,7 @@ impl JwtSigner {
                     .and(client.budget_anchor_at)
                     .map(|anchor| anchor.timestamp()),
             },
+            act,
         };
 
         let mut header = Header::new(Algorithm::RS256);

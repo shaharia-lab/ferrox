@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 ferrox-budget = { path = "../ferrox-budget" }
+ferrox-jwks = { path = "../ferrox-jwks" }
 tokio = { version = "1", features = ["full"] }
 sqlx = { version = "0.9", default-features = false, features = [
     "postgres",
@@ -60,4 +61,5 @@ include_dir = "0.7"
 mime_guess = "2"
 
 [dev-dependencies]
+ferrox-jwks = { path = "../ferrox-jwks", features = ["test-util"] }
 tokio = { version = "1", features = ["full", "test-util"] }
