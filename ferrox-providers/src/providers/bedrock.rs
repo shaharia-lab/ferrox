@@ -983,7 +983,8 @@ fn start_timeout(limits: StreamLimits) -> Option<TimeoutConfig> {
     Some(TimeoutConfig::builder().read_timeout(ttfb).build())
 }
 
-/// Reports an HTTP error status before the SDK reads the response's body.
+/// Reports a status that is not a success before the SDK reads the response's
+/// body.
 #[derive(Debug)]
 struct ErrorStatus(watch::Sender<Option<RefusedWith>>);
 
@@ -1007,11 +1008,10 @@ impl Intercept for ErrorStatus {
         _: &mut ConfigBag,
     ) -> Result<(), BoxError> {
         let response = context.response();
-        let status = response.status().as_u16();
-        if status >= 400 {
+        if !response.status().is_success() {
             let retry_after = response.headers().get("retry-after");
             self.0.send_replace(Some(RefusedWith {
-                status,
+                status: error_status(response.status().as_u16()),
                 retry_after: retry_after.and_then(parse_retry_after),
             }));
         }

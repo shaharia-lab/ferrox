@@ -372,8 +372,9 @@ fn a_ttfb_of_zero_keeps_the_client_timeouts() {
     assert_eq!(timeout.read_timeout(), Some(Duration::from_secs(7)));
 }
 
-/// An endpoint that starts an error response and never finishes it.
-async fn stalled_error() -> String {
+/// An endpoint that starts a response with this status line and never
+/// finishes it.
+async fn stalled_response(status: &'static str) -> String {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -381,8 +382,7 @@ async fn stalled_error() -> String {
     tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
         let _ = socket.read(&mut [0; 16384]).await.unwrap();
-        let head = "HTTP/1.1 503 Service Unavailable\r\nretry-after: 7\r\n\
-                    content-length: 100\r\n\r\n{";
+        let head = format!("HTTP/1.1 {status}\r\nretry-after: 7\r\ncontent-length: 100\r\n\r\n{{");
         socket.write_all(head.as_bytes()).await.unwrap();
         std::future::pending::<()>().await;
     });
@@ -395,7 +395,8 @@ async fn an_error_response_that_stalls_keeps_its_status() {
     for ttfb_secs in [0, 1] {
         for streaming in [true, false] {
             let limits = serde_json::json!({"ttfb_secs": ttfb_secs, "idle_secs": 1});
-            let adapter = adapter_with(&stalled_error().await, limits).await;
+            let adapter =
+                adapter_with(&stalled_response("503 Service Unavailable").await, limits).await;
             let answer = async {
                 match streaming {
                     true => adapter.chat_stream(&request, MODEL).await.err(),
@@ -419,6 +420,21 @@ async fn an_error_response_that_stalls_keeps_its_status() {
             );
         }
     }
+}
+
+/// As when it does not stall: not a success, so a bad gateway.
+#[tokio::test]
+async fn a_redirect_that_stalls_is_a_502() {
+    let limits = serde_json::json!({"ttfb_secs": 0, "idle_secs": 1});
+    let endpoint = stalled_response("302 Found").await;
+    let adapter = adapter_with(&endpoint, limits).await;
+    let request = request();
+    let answer = adapter.chat(&request, MODEL);
+    let e = tokio::time::timeout(Duration::from_secs(10), answer)
+        .await
+        .expect("the request ends")
+        .unwrap_err();
+    assert_provider_error(&e, 502, "did not finish");
 }
 
 #[test]
