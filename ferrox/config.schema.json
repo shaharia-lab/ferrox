@@ -88,8 +88,18 @@
       "additionalProperties": false,
       "properties": {
         "connect_secs": { "type": "integer", "minimum": 0, "default": 10 },
-        "ttfb_secs": { "type": "integer", "minimum": 0, "default": 60 },
-        "idle_secs": { "type": "integer", "minimum": 0, "default": 30 }
+        "ttfb_secs": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 60,
+          "description": "How long a streaming response may take to start, in seconds. 0 turns the limit off."
+        },
+        "idle_secs": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 300,
+          "description": "How long a started stream may stay silent, in seconds. 0 turns the limit off."
+        }
       }
     },
     "TelemetryConfig": {

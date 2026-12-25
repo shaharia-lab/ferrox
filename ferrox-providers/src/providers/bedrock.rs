@@ -37,6 +37,7 @@ use crate::providers::anthropic_events::{
     make_tool_call_start_chunk,
 };
 use crate::providers::claude_model::accepted_sampling;
+use crate::providers::stream_limits::{StreamLimits, next_within};
 use crate::providers::{ProviderAdapter, ProviderStream};
 use crate::types::{
     ChatCompletionRequest, ChatCompletionResponse, ChatMessage, Choice, ContentPart, FunctionCall,
@@ -48,8 +49,7 @@ use crate::types::{
 pub struct BedrockAdapter {
     name: String,
     client: aws_sdk_bedrockruntime::Client,
-    /// How long a stream may take to start.
-    ttfb: Duration,
+    limits: StreamLimits,
 }
 
 impl BedrockAdapter {
@@ -62,7 +62,7 @@ impl BedrockAdapter {
         Ok(Self {
             name: cfg.name.clone(),
             client: runtime_client(&sdk_config, timeouts),
-            ttfb: Duration::from_secs(timeouts.ttfb_secs),
+            limits: timeouts.into(),
         })
     }
 }
@@ -230,15 +230,16 @@ impl ProviderAdapter for BedrockAdapter {
             call = call.tool_config(tc);
         }
 
-        // Bounds only the wait for the response to start, never the stream
-        // itself. Not set for `chat`, whose response starts once the whole
-        // answer has been generated.
-        let start_timeout = TimeoutConfig::builder().read_timeout(self.ttfb).build();
+        // Not set for `chat`, whose response starts once the whole answer has
+        // been generated.
+        let mut call = call.customize();
+        if let Some(timeouts) = start_timeouts(self.limits) {
+            call = call.config_override(
+                aws_sdk_bedrockruntime::config::Builder::new().timeout_config(timeouts),
+            );
+        }
+        let idle = self.limits.idle;
         let mut stream = call
-            .customize()
-            .config_override(
-                aws_sdk_bedrockruntime::config::Builder::new().timeout_config(start_timeout),
-            )
             .send()
             .await
             .map_err(|e| sdk_err(&self.name, e))?
@@ -252,7 +253,14 @@ impl ProviderAdapter for BedrockAdapter {
             let mut usage: Option<Usage> = None;
 
             loop {
-                match stream.recv().await {
+                let received = match next_within(idle, stream.recv()).await {
+                    Ok(received) => received,
+                    Err(e) => {
+                        yield Err(e);
+                        return;
+                    }
+                };
+                match received {
                     Ok(Some(event)) => match event {
                         ConverseStreamOutput::ContentBlockStart(e) => {
                             let index = e.content_block_index().max(0) as u32;
@@ -904,6 +912,20 @@ fn document_to_json(d: &Document) -> Value {
                 .collect(),
         ),
     }
+}
+
+/// Timeouts for starting a stream, on top of the client's; they never cut off a
+/// stream that has started. `None` keeps the client's alone: the SDK takes a
+/// config without any timeout as "no timeouts at all", not even the client's.
+fn start_timeouts(limits: StreamLimits) -> Option<TimeoutConfig> {
+    let ttfb = limits.ttfb?;
+    let mut timeouts = TimeoutConfig::builder().read_timeout(ttfb);
+    // `ttfb` ends with the response's first byte. This also covers an error
+    // response that stalls after that.
+    if let Some(idle) = limits.idle {
+        timeouts = timeouts.operation_timeout(ttfb.saturating_add(idle));
+    }
+    Some(timeouts.build())
 }
 
 fn build_err(e: aws_smithy_types::error::operation::BuildError) -> ProxyError {
