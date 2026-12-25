@@ -44,6 +44,8 @@ CLIENT_ID=$(curl -s -X POST http://localhost:9090/api/clients \
   }' | jq -r .id)
 ```
 
+This client has a rate limit but no token budget. To set one, add `token_budget` and a `budget_period` of `daily` or `monthly`.
+
 The response also has an API key. The partner doesn't need it, so don't pass it on.
 
 ### 3. Register the partner
@@ -90,7 +92,11 @@ curl -s -X PATCH "http://localhost:9090/api/federated-issuers/$PARTNER_ID" \
   -d '{"enabled": false}'
 ```
 
-From now on, the exchange in step 4 fails with `invalid_request`. Ferrox tokens that the partner already has keep working until they expire. That takes at most the client's `token_ttl_seconds`, so keep it short.
+From now on, the exchange in step 4 fails with `invalid_request`. Ferrox tokens that the partner already has keep working until they expire. That takes at most the client's `token_ttl_seconds`, plus up to 60 seconds that the gateway tolerates for clocks that differ. So keep it short.
+
+### If a partner's tokens are refused
+
+Partners always get the same answer. The reason is in the log of the control plane, as `token exchange refused`. If it says that the client is not active, the client may have used up its token budget: the control plane then revokes it. It becomes active again by itself once it is [within its budget](virtual-keys.md#budget-periods).
 
 ## What partners need to know
 
@@ -102,11 +108,12 @@ You can pass this section on.
 
 | Answer | Meaning | What to do |
 |---|---|---|
-| `400` `invalid_request` from `/token` | A parameter is wrong, or your token was not accepted | Check the parameters, and the token's `iss`, `sub`, `aud`, `exp` and signature. The answer doesn't give the reason. The operator finds it in the log |
+| `400` `invalid_request` from `/token` | A parameter is wrong, or your token was not accepted | Check the parameters, and the token's `iss`, `sub`, `aud`, `exp` and signature. If the same kind of token worked before, the budget may be used up. The answer doesn't give the reason: ask the operator |
 | `400` `unsupported_grant_type` from `/token` | `grant_type` is wrong | Use the value from step 4 |
+| `500` or `503` from `/token` | The control plane has a problem | Try again later |
 | `401` from the gateway | The Ferrox token is not valid or has expired | Exchange again |
 | `403` from the gateway | You may not use this model | Ask the operator |
-| `429` from the gateway | The rate limit or token budget is used up | Wait as long as `Retry-After` says |
+| `429` from the gateway | The rate limit or token budget is used up | If there is a `Retry-After` header, wait that many seconds. Otherwise, try again later |
 
 ## Allowed subjects
 
