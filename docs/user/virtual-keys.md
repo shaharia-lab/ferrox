@@ -67,6 +67,10 @@ When the bucket is empty, the request is rejected immediately with `429 Too Many
 
 The `burst` value sets the bucket capacity. A fully-charged bucket allows `burst` requests instantly before the sustained limit applies.
 
+With the default in-memory backend, a changed limit applies from the first request that carries it, for example in a client's new JWT. Requests already made still count, so a change does not give a fresh burst.
+
+If `requests_per_minute` or `burst` is `0`, every request is rejected.
+
 ### Single-instance vs distributed
 
 By default, rate limiting is **per-instance** (in-process memory). Under horizontal scaling each replica tracks its own counters independently — a client reaching N replicas effectively gets N× the configured limit.
