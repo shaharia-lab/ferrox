@@ -65,7 +65,8 @@ pub(super) fn thinking_style(model_id: &str) -> Option<ThinkingStyle> {
 /// Anthropic answers with a 400:
 ///
 /// - Claude 4.7+ takes neither (only their defaults), thinking or not.
-/// - Older Claude takes one of the two, so `temperature` wins over `top_p`.
+/// - Older Claude takes one of the two. `temperature` wins, unless it is the
+///   default of 1 and only `top_p` says anything.
 ///
 /// Non-Claude models and Claude ids that do not parse as 4.7+ keep their
 /// `temperature`; non-Claude models keep both.
@@ -79,8 +80,15 @@ pub(super) fn accepted_sampling(
         Some(ThinkingStyle::Adaptive { since_4_7: true })
     ) {
         (None, None)
-    } else if temperature.is_some() && model_id.to_ascii_lowercase().contains("claude") {
-        (temperature, None)
+    } else if temperature.is_some()
+        && top_p.is_some()
+        && model_id.to_ascii_lowercase().contains("claude")
+    {
+        if temperature == Some(1.0) {
+            (None, top_p)
+        } else {
+            (temperature, None)
+        }
     } else {
         (temperature, top_p)
     };
@@ -163,6 +171,13 @@ mod tests {
             assert_eq!(accepted_sampling(model, t, p), (t, None), "{model}");
             assert_eq!(accepted_sampling(model, t, None), (t, None), "{model}");
             assert_eq!(accepted_sampling(model, None, p), (None, p), "{model}");
+            let default = Some(1.0);
+            assert_eq!(accepted_sampling(model, default, p), (None, p), "{model}");
+            assert_eq!(
+                accepted_sampling(model, default, None),
+                (default, None),
+                "{model}"
+            );
         }
         for model in ["glm-4.6", "kimi-k2", "amazon.nova-pro-v1:0"] {
             assert_eq!(accepted_sampling(model, t, p), (t, p), "{model}");
