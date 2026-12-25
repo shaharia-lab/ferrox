@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use jsonwebtoken::jwk::{AlgorithmParameters, JwkSet, KeyAlgorithm};
 use jsonwebtoken::{Algorithm, DecodingKey};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 use crate::config::TrustedIssuerConfig;
 
@@ -15,9 +15,21 @@ struct IssuerCache {
     fetched_at: Instant,
 }
 
+/// How long to wait after a refresh that a request caused before another request
+/// can cause one. The `kid` is read before the signature is verified, so without
+/// this anyone could make the gateway flood an issuer.
+const REFRESH_COOLDOWN: Duration = Duration::from_secs(5);
+
+/// Longest time to wait for an issuer's keys.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+
 pub struct JwksCache {
     inner: Arc<RwLock<HashMap<String, IssuerCache>>>,
     issuers: Vec<TrustedIssuerConfig>,
+    /// For each issuer, when the last refresh caused by a request ended. Held
+    /// during the refresh, so that other requests wait for its result.
+    refreshes: HashMap<String, Mutex<Option<Instant>>>,
+    refresh_cooldown: Duration,
     ttl: Duration,
     client: reqwest::Client,
 }
@@ -26,6 +38,11 @@ impl JwksCache {
     pub fn new(issuers: Vec<TrustedIssuerConfig>, ttl_secs: u64, client: reqwest::Client) -> Self {
         Self {
             inner: Arc::new(RwLock::new(HashMap::new())),
+            refreshes: issuers
+                .iter()
+                .map(|i| (i.issuer.clone(), Mutex::new(None)))
+                .collect(),
+            refresh_cooldown: REFRESH_COOLDOWN,
             issuers,
             ttl: Duration::from_secs(ttl_secs),
             client,
@@ -36,15 +53,7 @@ impl JwksCache {
         for issuer_cfg in &self.issuers {
             match self.fetch_issuer(issuer_cfg).await {
                 Ok(keys) => {
-                    let mut map = self.inner.write().await;
-                    map.insert(
-                        issuer_cfg.issuer.clone(),
-                        IssuerCache {
-                            jwks_uri: issuer_cfg.jwks_uri.clone(),
-                            keys,
-                            fetched_at: Instant::now(),
-                        },
-                    );
+                    self.store(issuer_cfg, keys).await;
                     tracing::info!(issuer = %issuer_cfg.issuer, "JWKS prefetched");
                 }
                 Err(e) => {
@@ -62,6 +71,7 @@ impl JwksCache {
         let resp = self
             .client
             .get(&cfg.jwks_uri)
+            .timeout(FETCH_TIMEOUT)
             .send()
             .await?
             .error_for_status()?
@@ -70,9 +80,20 @@ impl JwksCache {
         Ok(resp)
     }
 
+    async fn store(&self, cfg: &TrustedIssuerConfig, keys: JwkSet) {
+        self.inner.write().await.insert(
+            cfg.issuer.clone(),
+            IssuerCache {
+                jwks_uri: cfg.jwks_uri.clone(),
+                keys,
+                fetched_at: Instant::now(),
+            },
+        );
+    }
+
     /// Returns a DecodingKey and matching Algorithm for the given issuer + kid.
-    /// On cache miss or TTL expiry, refreshes from the JWKS URI.
-    /// On refresh failure, falls back to stale cache.
+    /// On an unknown kid or TTL expiry, refreshes from the JWKS URI.
+    /// If that fails, or was just done, falls back to the stale cache.
     pub async fn get_decoding_key(
         &self,
         issuer: &str,
@@ -80,39 +101,45 @@ impl JwksCache {
     ) -> Option<(DecodingKey, Algorithm)> {
         let issuer_cfg = self.issuers.iter().find(|i| i.issuer == issuer)?;
 
-        // Try cache first (if not stale)
-        {
-            let map = self.inner.read().await;
-            if let Some(cached) = map.get(issuer)
-                && cached.fetched_at.elapsed() < self.ttl
-                && let Some(found) = find_key_in_set(&cached.keys, kid)
-            {
-                return Some(found);
-            }
+        if let Some(found) = self.find_fresh_key(issuer, kid).await {
+            return Some(found);
         }
 
-        // Cache miss, stale, or kid not found — refresh
-        tracing::debug!(issuer = %issuer, kid = ?kid, "Refreshing JWKS");
-        match self.fetch_issuer(issuer_cfg).await {
-            Ok(keys) => {
-                let found = find_key_in_set(&keys, kid);
-                let mut map = self.inner.write().await;
-                map.insert(
-                    issuer.to_string(),
-                    IssuerCache {
-                        jwks_uri: issuer_cfg.jwks_uri.clone(),
-                        keys,
-                        fetched_at: Instant::now(),
-                    },
-                );
-                found
-            }
-            Err(e) => {
-                tracing::warn!(issuer = %issuer, error = %e, "JWKS refresh failed — serving stale if available");
-                let map = self.inner.read().await;
-                map.get(issuer).and_then(|c| find_key_in_set(&c.keys, kid))
-            }
+        let mut last_refresh = self.refreshes.get(issuer)?.lock().await;
+        // Another request may have refreshed the keys in the meantime.
+        if let Some(found) = self.find_fresh_key(issuer, kid).await {
+            return Some(found);
         }
+        if last_refresh.is_none_or(|at| at.elapsed() >= self.refresh_cooldown) {
+            tracing::debug!(issuer = %issuer, kid = ?kid, "Refreshing JWKS");
+            // Set before and after, as a client that disconnects ends this here.
+            *last_refresh = Some(Instant::now());
+            match self.fetch_issuer(issuer_cfg).await {
+                Ok(keys) => self.store(issuer_cfg, keys).await,
+                Err(e) => {
+                    tracing::warn!(issuer = %issuer, error = %e, "JWKS refresh failed — serving stale if available");
+                }
+            }
+            *last_refresh = Some(Instant::now());
+        }
+        drop(last_refresh);
+
+        let map = self.inner.read().await;
+        map.get(issuer).and_then(|c| find_key_in_set(&c.keys, kid))
+    }
+
+    /// Looks for a key in the cache, unless the cache has expired.
+    async fn find_fresh_key(
+        &self,
+        issuer: &str,
+        kid: Option<&str>,
+    ) -> Option<(DecodingKey, Algorithm)> {
+        let map = self.inner.read().await;
+        let cached = map.get(issuer)?;
+        if cached.fetched_at.elapsed() >= self.ttl {
+            return None;
+        }
+        find_key_in_set(&cached.keys, kid)
     }
 
     /// Spawns a background task that refreshes all JWKS caches at 80% of the configured TTL.
@@ -126,16 +153,7 @@ impl JwksCache {
                 for issuer_cfg in &self.issuers {
                     match self.fetch_issuer(issuer_cfg).await {
                         Ok(keys) => {
-                            let mut map = self.inner.write().await;
-                            let entry = map.entry(issuer_cfg.issuer.clone()).or_insert_with(|| {
-                                IssuerCache {
-                                    jwks_uri: issuer_cfg.jwks_uri.clone(),
-                                    keys: JwkSet { keys: vec![] },
-                                    fetched_at: Instant::now(),
-                                }
-                            });
-                            entry.keys = keys;
-                            entry.fetched_at = Instant::now();
+                            self.store(issuer_cfg, keys).await;
                             tracing::debug!(issuer = %issuer_cfg.issuer, "JWKS background refresh OK");
                         }
                         Err(e) => {
@@ -152,9 +170,14 @@ impl JwksCache {
     }
 }
 
+/// Finds the key with this `kid`. A single key without a `kid` matches any, as
+/// there is nothing to choose from. Without a `kid`, returns the first key.
 fn find_key_in_set(jwks: &JwkSet, kid: Option<&str>) -> Option<(DecodingKey, Algorithm)> {
     let jwk = match kid {
-        Some(k) => jwks.find(k).or_else(|| jwks.keys.first()),
+        Some(k) => jwks.find(k).or(match jwks.keys.as_slice() {
+            [only] if only.common.key_id.is_none() => Some(only),
+            _ => None,
+        }),
         None => jwks.keys.first(),
     }?;
 
@@ -361,11 +384,21 @@ mod tests {
     }
 
     #[test]
-    fn find_key_with_unknown_kid_falls_back_to_first_key() {
-        let jwks = oct_jwks(TEST_KID, TEST_SECRET);
-        // Unknown kid should fall back to the first key rather than returning None
-        let result = find_key_in_set(&jwks, Some("nonexistent-kid"));
-        assert!(result.is_some());
+    fn find_key_with_unknown_kid_never_returns_another_key() {
+        let mut jwks = oct_jwks(TEST_KID, TEST_SECRET);
+        assert!(find_key_in_set(&jwks, Some("nonexistent-kid")).is_none());
+
+        let mut without_kid = jwks.keys[0].clone();
+        without_kid.common.key_id = None;
+        jwks.keys.push(without_kid);
+        assert!(find_key_in_set(&jwks, Some("nonexistent-kid")).is_none());
+    }
+
+    #[test]
+    fn a_single_key_without_a_kid_matches_any_kid() {
+        let mut jwks = oct_jwks(TEST_KID, TEST_SECRET);
+        jwks.keys[0].common.key_id = None;
+        assert!(find_key_in_set(&jwks, Some("some-kid")).is_some());
     }
 
     // ── JwksCache ─────────────────────────────────────────────────────────────
@@ -439,5 +472,145 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(alg, Algorithm::HS256);
+    }
+
+    // ── Refresh on an unknown kid ─────────────────────────────────────────────
+
+    /// An issuer on localhost whose keys can be changed. Answers with an error
+    /// while it has none.
+    struct TestIssuer {
+        cfg: TrustedIssuerConfig,
+        kid: Arc<std::sync::Mutex<Option<&'static str>>>,
+        fetches: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl TestIssuer {
+        async fn start(kid: &'static str) -> Self {
+            use axum::{Router, http::StatusCode, routing::get};
+
+            let current = Arc::new(std::sync::Mutex::new(Some(kid)));
+            let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let (keys, count) = (current.clone(), fetches.clone());
+            let app = Router::new().route(
+                "/jwks.json",
+                get(move || async move {
+                    count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    // Long enough for concurrent requests to overlap.
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    let kid = *keys.lock().unwrap();
+                    kid.map(|kid| axum::Json(oct_jwks(kid, TEST_SECRET)))
+                        .ok_or(StatusCode::SERVICE_UNAVAILABLE)
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move { axum::serve(listener, app).await });
+            Self {
+                cfg: TrustedIssuerConfig {
+                    jwks_uri: format!("http://{addr}/jwks.json"),
+                    ..test_issuer_cfg()
+                },
+                kid: current,
+                fetches,
+            }
+        }
+
+        fn set_kid(&self, kid: Option<&'static str>) {
+            *self.kid.lock().unwrap() = kid;
+        }
+
+        fn fetches(&self) -> usize {
+            self.fetches.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        async fn prefetched_cache(&self, ttl_secs: u64) -> JwksCache {
+            let cache = JwksCache::new(vec![self.cfg.clone()], ttl_secs, reqwest::Client::new());
+            cache.prefetch_all().await;
+            assert_eq!(self.fetches(), 1);
+            cache
+        }
+    }
+
+    async fn has_key(cache: &JwksCache, kid: &str) -> bool {
+        cache
+            .get_decoding_key(TEST_ISSUER, Some(kid))
+            .await
+            .is_some()
+    }
+
+    #[tokio::test]
+    async fn a_new_key_is_found_on_first_use() {
+        let issuer = TestIssuer::start("old").await;
+        let cache = issuer.prefetched_cache(300).await;
+        issuer.set_kid(Some("new"));
+
+        assert!(has_key(&cache, "new").await);
+        assert!(!has_key(&cache, "old").await);
+        assert_eq!(issuer.fetches(), 2);
+    }
+
+    #[tokio::test]
+    async fn requests_share_a_refresh() {
+        let issuer = TestIssuer::start("old").await;
+        let cache = issuer.prefetched_cache(300).await;
+        issuer.set_kid(Some("new"));
+
+        let results = futures::future::join_all((0..20).map(|_| has_key(&cache, "new"))).await;
+        assert!(results.into_iter().all(|found| found));
+        assert_eq!(issuer.fetches(), 2);
+    }
+
+    #[tokio::test]
+    async fn unknown_kids_cause_one_refresh_per_cooldown() {
+        let issuer = TestIssuer::start("key").await;
+        for (fetches, kid) in [(2, Some("key")), (4, None)] {
+            // The second time, the refreshes fail.
+            issuer.set_kid(Some("key"));
+            let cache = JwksCache::new(vec![issuer.cfg.clone()], 300, reqwest::Client::new());
+            cache.prefetch_all().await;
+            issuer.set_kid(kid);
+
+            for i in 0..20 {
+                assert!(!has_key(&cache, &format!("made-up-{i}")).await);
+            }
+            assert_eq!(issuer.fetches(), fetches);
+            assert!(has_key(&cache, "key").await);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_refresh_starts_the_cooldown() {
+        let issuer = TestIssuer::start("key").await;
+        let cache = issuer.prefetched_cache(300).await;
+
+        let request = has_key(&cache, "made-up-1");
+        let cancelled = tokio::time::timeout(Duration::from_millis(25), request).await;
+        assert!(cancelled.is_err());
+        assert!(!has_key(&cache, "made-up-2").await);
+        assert_eq!(issuer.fetches(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_kid_refreshes_again_after_the_cooldown() {
+        let issuer = TestIssuer::start("old").await;
+        let mut cache = issuer.prefetched_cache(300).await;
+        cache.refresh_cooldown = Duration::from_millis(100);
+
+        assert!(!has_key(&cache, "new").await);
+        issuer.set_kid(Some("new"));
+        tokio::time::sleep(cache.refresh_cooldown).await;
+        assert!(has_key(&cache, "new").await);
+    }
+
+    #[tokio::test]
+    async fn expired_keys_are_used_while_the_issuer_is_down() {
+        let issuer = TestIssuer::start("key").await;
+        let cache = issuer.prefetched_cache(0).await;
+        issuer.set_kid(None);
+
+        for _ in 0..5 {
+            assert!(has_key(&cache, "key").await);
+        }
+        assert_eq!(issuer.fetches(), 2);
     }
 }
