@@ -194,6 +194,26 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn an_error_response_that_stalls_keeps_its_status() {
+            const STALLED: &str = "HTTP/1.1 503 Service Unavailable\r\n\
+                                   content-length: 100\r\n\r\npartial";
+            for (kind, adapter) in adapters(vec![(0, STALLED)]).await {
+                let request = request();
+                let answer = adapter.chat_stream(&request, "m");
+                let e = tokio::time::timeout(Duration::from_secs(10), answer)
+                    .await
+                    .expect("the request ends")
+                    .err()
+                    .unwrap();
+                assert!(
+                    matches!(&e, ProxyError::ProviderError { status: 503, message, .. }
+                        if message == "partial"),
+                    "{kind}: {e:?}"
+                );
+            }
+        }
+
+        #[tokio::test]
         async fn a_stream_that_goes_silent_ends_with_an_upstream_timeout() {
             for (kind, adapter) in adapters(vec![(0, HEAD)]).await {
                 let mut stream = adapter.chat_stream(&request(), "m").await.unwrap();

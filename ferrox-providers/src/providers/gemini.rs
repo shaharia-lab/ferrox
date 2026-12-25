@@ -74,7 +74,7 @@ impl GeminiAdapter {
             .header("Content-Type", "application/json")
             .header(API_KEY_HEADER, &self.api_key)
             .json(body);
-        send_checked(&self.name, request, ttfb).await
+        send_checked(&self.name, request, ttfb, self.limits.idle).await
     }
 
     /// Gemini can't fetch an arbitrary image URL, so download any http(s) image

@@ -22,6 +22,8 @@ mod stream_limits;
 
 use std::collections::HashMap;
 use std::sync::Arc;
+#[cfg(any(feature = "anthropic", feature = "gemini", feature = "openai"))]
+use std::time::Duration;
 
 use anyhow::Context;
 use async_trait::async_trait;
@@ -199,8 +201,7 @@ pub async fn build_registry(
 
 // ── HTTP utilities ───────────────────────────────────────────────────────────
 
-/// Send `request` to `provider`, turning an HTTP error status into a
-/// [`ProxyError::ProviderError`] carrying the upstream's body.
+/// Send `request` to `provider`; see [`check_status`] for an error status.
 ///
 /// `ttfb` limits the wait for the response to start. Pass it for a streaming
 /// request only: any other response starts once the whole answer is ready.
@@ -208,19 +209,39 @@ pub async fn build_registry(
 async fn send_checked(
     provider: &str,
     request: reqwest::RequestBuilder,
-    ttfb: Option<std::time::Duration>,
+    ttfb: Option<Duration>,
+    idle: Option<Duration>,
 ) -> Result<Response, ProxyError> {
     let resp = stream_limits::start_within(ttfb, request.send()).await?;
+    check_status(provider, resp, idle).await
+}
 
+/// `resp`, or for an HTTP error status a [`ProxyError::ProviderError`] carrying
+/// the upstream's body: what arrived of it within `idle`, since the status is
+/// known and a provider that stalls must not hold the request.
+#[cfg(any(feature = "anthropic", feature = "gemini", feature = "openai"))]
+async fn check_status(
+    provider: &str,
+    mut resp: Response,
+    idle: Option<Duration>,
+) -> Result<Response, ProxyError> {
     let status = resp.status().as_u16();
-    if status >= 400 {
-        return Err(ProxyError::ProviderError {
-            provider: provider.to_string(),
-            status,
-            message: resp.text().await.unwrap_or_default(),
-        });
+    if status < 400 {
+        return Ok(resp);
     }
-    Ok(resp)
+    let mut body = Vec::new();
+    // Neither a timeout nor a broken connection hides the status.
+    let _ = stream_limits::next_within(idle, async {
+        while let Ok(Some(chunk)) = resp.chunk().await {
+            body.extend_from_slice(&chunk);
+        }
+    })
+    .await;
+    Err(ProxyError::ProviderError {
+        provider: provider.to_string(),
+        status,
+        message: String::from_utf8_lossy(&body).into_owned(),
+    })
 }
 
 /// Parse a raw byte stream from an HTTP response into `(event_type, data)` pairs.
@@ -241,7 +262,7 @@ pub fn parse_sse_stream(
 #[cfg(any(feature = "anthropic", feature = "gemini", feature = "openai"))]
 fn parse_sse_stream_within(
     response: Response,
-    idle: Option<std::time::Duration>,
+    idle: Option<Duration>,
 ) -> impl futures::Stream<Item = Result<(Option<String>, String), ProxyError>> + Send + 'static {
     parse_sse(stream_limits::limit_idle(
         response.bytes_stream().map_err(without_url),

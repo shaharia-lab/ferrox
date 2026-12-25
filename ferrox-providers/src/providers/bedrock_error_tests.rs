@@ -327,6 +327,54 @@ fn map(e: SdkError<ConverseError>) -> ProxyError {
     sdk_err(PROVIDER, e)
 }
 
+/// An override without any timeout would turn off the client's own.
+#[test]
+fn a_ttfb_of_zero_keeps_the_client_timeouts() {
+    let limits = |ttfb_secs, idle_secs| {
+        StreamLimits::from(&TimeoutsConfig {
+            ttfb_secs,
+            idle_secs,
+            ..TimeoutsConfig::default()
+        })
+    };
+    assert!(start_timeouts(limits(0, 0)).is_none());
+    assert!(start_timeouts(limits(0, 5)).is_none());
+
+    let no_idle = start_timeouts(limits(7, 0)).unwrap();
+    assert_eq!(no_idle.read_timeout(), Some(Duration::from_secs(7)));
+    assert_eq!(no_idle.operation_timeout(), None);
+    let both = start_timeouts(limits(7, 5)).unwrap();
+    assert_eq!(both.read_timeout(), Some(Duration::from_secs(7)));
+    assert_eq!(both.operation_timeout(), Some(Duration::from_secs(12)));
+}
+
+#[tokio::test]
+async fn an_error_response_that_stalls_is_an_upstream_timeout() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let _ = socket.read(&mut [0; 16384]).await.unwrap();
+        let head = "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 100\r\n\r\n{";
+        socket.write_all(head.as_bytes()).await.unwrap();
+        std::future::pending::<()>().await;
+    });
+    let limits = serde_json::json!({"ttfb_secs": 1, "idle_secs": 1});
+    let adapter = adapter_with(&endpoint, limits).await;
+    let request = request();
+    let e = tokio::time::timeout(
+        Duration::from_secs(10),
+        adapter.chat_stream(&request, MODEL),
+    )
+    .await
+    .expect("the request ends")
+    .err()
+    .unwrap();
+    assert!(matches!(e, ProxyError::UpstreamTimeout(_)), "{e:?}");
+}
+
 #[test]
 fn timeouts_are_upstream_timeouts() {
     assert!(matches!(

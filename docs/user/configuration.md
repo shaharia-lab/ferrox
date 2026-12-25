@@ -94,11 +94,14 @@ defaults:
 
 **Timeouts** work the same for every provider type:
 
-- **`ttfb_secs`** limits how long a *streaming* request waits for the response to start. When it is exceeded, the request is retried and fails over. `0` turns the limit off.
-- **`idle_secs`** limits how long a stream that has started may stay silent. Anything the provider sends counts as activity, including keep-alive comments and `ping` events. When it is exceeded, the stream ends with an `upstream_timeout` error; it cannot fail over, because part of the answer has already been sent. `0` turns the limit off.
+- **`ttfb_secs`** limits how long a *streaming* request waits for the response to start. When it is exceeded, the request is retried and fails over. It applies to each attempt: with `max_attempts: 3` and 60 seconds, failover to another provider can take 3 minutes. `0` turns the limit off.
+- **`idle_secs`** limits how long a stream that has started may stay silent. Anything the provider sends counts as activity, including keep-alive comments and `ping` events. When it is exceeded, the stream ends with an `upstream_timeout` error; it cannot fail over, because the response has already started. An error response that stalls is cut off after the same time. `0` turns the limit off.
 - A **non-streaming** request has neither limit, since the provider answers only once the whole response has been generated. It may take `ttfb_secs` plus one hour in total.
 
-Ferrox versions up to 0.11.1 accepted `ttfb_secs` and `idle_secs` but did not enforce them. If your configuration sets `idle_secs: 30`, which used to be the default, consider raising it: a reasoning model can be silent for longer than that.
+**Upgrading from 0.11.1 or earlier:** those versions accepted `ttfb_secs` and `idle_secs` but did not enforce them.
+
+- A streaming model that takes longer than `ttfb_secs` (60 by default) to start used to work and now times out. Raise `ttfb_secs` for such a provider.
+- If your configuration sets `idle_secs: 30`, which used to be the default, consider raising it: a reasoning model can be silent for longer than that.
 
 ---
 

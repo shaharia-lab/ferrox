@@ -18,7 +18,9 @@ use crate::providers::anthropic_events::AnthropicEventProcessor;
 use crate::providers::anthropic_federation::FederatedCredential;
 use crate::providers::claude_model::{ThinkingStyle, accepted_sampling, thinking_style};
 use crate::providers::stream_limits::{StreamLimits, start_within};
-use crate::providers::{CredentialStats, ProviderAdapter, ProviderStream, parse_sse_stream_within};
+use crate::providers::{
+    CredentialStats, ProviderAdapter, ProviderStream, check_status, parse_sse_stream_within,
+};
 use crate::responses_emitter::RESPONSES_THINKING_SIGNATURE;
 use crate::responses_types::RESPONSES_ANTHROPIC_THINKING_BLOCKS;
 use crate::types::{
@@ -106,16 +108,7 @@ impl AnthropicAdapter {
             Credential::Federated(federated) => self.send_federated(req, &body, federated).await?,
         };
 
-        let status = resp.status().as_u16();
-        if status >= 400 {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(ProxyError::ProviderError {
-                provider: self.name.clone(),
-                status,
-                message: text,
-            });
-        }
-        Ok(resp)
+        check_status(&self.name, resp, self.limits.idle).await
     }
 
     /// A 401 gets one retry with a newly issued token. A second one, or no new

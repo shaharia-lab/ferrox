@@ -110,7 +110,7 @@ impl OpenAIAdapter {
             .header("Authorization", format!("Bearer {}", self.api_key))
             .header("Content-Type", "application/json")
             .json(body);
-        send_checked(&self.name, request, ttfb).await
+        send_checked(&self.name, request, ttfb, self.limits.idle).await
     }
 }
 
