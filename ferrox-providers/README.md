@@ -17,7 +17,7 @@ places.
 
 ```toml
 [dependencies]
-ferrox-providers = { git = "https://github.com/shaharia-lab/ferrox", tag = "providers-v0.5.1",
+ferrox-providers = { git = "https://github.com/shaharia-lab/ferrox", tag = "providers-v0.6.0",
                      default-features = false, features = ["anthropic", "openai"] }
 ```
 
@@ -43,7 +43,12 @@ or matching `ProxyError` exhaustively needs the new field or arm, and a federate
 provider must be called from a Tokio runtime. Version 0.5.1 reports Bedrock
 failures with the same `ProxyError` variants as the other adapters instead of
 `AwsError` for all of them, turns the AWS SDK's own retries off, and keeps
-request text out of Bedrock error messages (`providers-v0.5.1`). Each is a
+request text out of Bedrock error messages (`providers-v0.5.1`). Version 0.6.0
+passes on `Retry-After` and enforces the configured timeouts on every provider
+(`providers-v0.6.0`): `ProxyError::RateLimited` and `ProxyError::BudgetExceeded`
+are struct variants now, `ProviderError` has a `retry_after` field and
+`RequestContext` a `metrics_name` field, so code that builds or matches them needs
+a change. Each is a
 plain git tag, **not** a GitHub Release, and is versioned independently of
 Ferrox's own `v*` gateway releases.
 

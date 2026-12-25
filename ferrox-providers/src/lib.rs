@@ -19,7 +19,7 @@
 //! not pin your application to Ferrox's `axum` or `utoipa` versions.
 //!
 //! ```toml
-//! ferrox-providers = { git = "https://github.com/shaharia-lab/ferrox", tag = "providers-v0.5.1",
+//! ferrox-providers = { git = "https://github.com/shaharia-lab/ferrox", tag = "providers-v0.6.0",
 //!                      default-features = false, features = ["anthropic", "openai"] }
 //! ```
 //!
