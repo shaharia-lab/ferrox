@@ -3,6 +3,7 @@ import { ReactNode } from 'react'
 import {
   LayoutDashboard,
   Users,
+  Handshake,
   Key,
   ClipboardList,
   LogOut,
@@ -13,6 +14,7 @@ import { clearAdminKey } from '../api'
 const navItems = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
   { to: '/clients', label: 'Clients', icon: Users },
+  { to: '/partners', label: 'Partners', icon: Handshake },
   { to: '/signing-keys', label: 'Signing Keys', icon: Key },
   { to: '/audit', label: 'Audit Log', icon: ClipboardList },
 ]
