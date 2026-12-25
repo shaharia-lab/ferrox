@@ -162,6 +162,12 @@ a failover to a provider that does not cache).
 | `ferrox_retries_total` | Counter | `provider`, `model_alias` | Retry attempts |
 | `ferrox_rate_limited_total` | Counter | `key_name` | Requests rejected by rate limiter |
 
+### Usage metrics
+
+| Metric | Type | Labels | Description |
+|---|---|---|---|
+| `ferrox_usage_records_skipped_total` | Counter | — | Usage records that were not saved, because the control plane has no client with their `client_id`. The gateway also logs their number for each batch |
+
 ### Circuit breaker metrics
 
 | Metric | Type | Labels | Description |

@@ -30,6 +30,10 @@ use handlers::admin::clients::{
     client_usage, client_usage_details, create_client, get_client, list_clients, reactivate_client,
     revoke_client, update_client_budget,
 };
+use handlers::admin::federated_issuers::{
+    create_federated_issuer, delete_federated_issuer, get_federated_issuer, list_federated_issuers,
+    update_federated_issuer,
+};
 use handlers::admin::signing_keys::{list_signing_keys, rotate_keys};
 use handlers::{health::health_handler, jwks::jwks_handler, token::token_handler};
 use middleware::admin_auth::require_admin_key;
@@ -139,6 +143,16 @@ fn build_router(state: CpState) -> Router {
         .route("/api/signing-keys", get(list_signing_keys))
         .route("/api/signing-keys/rotate", post(rotate_keys))
         .route("/api/audit", get(list_audit))
+        .route(
+            "/api/federated-issuers",
+            post(create_federated_issuer).get(list_federated_issuers),
+        )
+        .route(
+            "/api/federated-issuers/:id",
+            get(get_federated_issuer)
+                .patch(update_federated_issuer)
+                .delete(delete_federated_issuer),
+        )
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_admin_key,
@@ -290,8 +304,8 @@ mod tests {
                 checked += 1;
             }
         }
-        // 11 admin operations + `POST /token`.
-        assert_eq!(checked, 12);
+        // 16 admin operations + `POST /token`.
+        assert_eq!(checked, 17);
     }
 
     #[tokio::test]

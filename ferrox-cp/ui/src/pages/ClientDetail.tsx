@@ -10,9 +10,17 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from 'recharts'
-import { api, type Client, type UsageSummary, type UsageStats, type AuditEntry } from '../api'
+import {
+  api,
+  type AuditEntry,
+  type Client,
+  type FederatedIssuer,
+  type UsageStats,
+  type UsageSummary,
+} from '../api'
 import { Card, CardHeader, CardBody } from '../components/ui/Card'
 import ClientStatus from '../components/ClientStatus'
+import PartnerStatus from '../components/PartnerStatus'
 
 function fmtDate(iso: string) {
   return new Date(iso).toLocaleString()
@@ -50,6 +58,12 @@ export default function ClientDetail() {
     queryFn: () => api.audit.list({ client_id: id, limit: 50 }),
     enabled: Boolean(id),
   })
+
+  const partners = useQuery<FederatedIssuer[]>({
+    queryKey: ['federated-issuers'],
+    queryFn: () => api.federatedIssuers.list(1000),
+  })
+  const clientPartners = partners.data?.filter((p) => p.client_id === id)
 
   const usageChartData = usage.data
     ? [
@@ -152,6 +166,33 @@ export default function ClientDetail() {
             </dl>
           </CardBody>
         )}
+      </Card>
+
+      {/* Partners */}
+      <Card>
+        <CardHeader>
+          <h2 className="font-semibold text-gray-900">Partners using this client</h2>
+        </CardHeader>
+        <CardBody>
+          {partners.isLoading && <p className="text-sm text-gray-500">Loading…</p>}
+          {partners.isError && (
+            <p className="text-sm text-red-500">Failed to load partners.</p>
+          )}
+          {clientPartners?.length === 0 && (
+            <p className="text-sm text-gray-500">None.</p>
+          )}
+          <ul className="space-y-2 text-sm">
+            {clientPartners?.map((p) => (
+              <li key={p.id} className="flex items-center gap-2">
+                <Link to="/partners" className="text-indigo-600 hover:text-indigo-800">
+                  {p.name}
+                </Link>
+                <span className="text-gray-500 break-all">{p.issuer}</span>
+                <PartnerStatus partner={p} />
+              </li>
+            ))}
+          </ul>
+        </CardBody>
       </Card>
 
       {/* Usage */}
