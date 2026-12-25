@@ -73,16 +73,9 @@ impl TokenBucket {
 
     pub(super) fn with_limit_at(&self, requests_per_minute: u32, burst: u32, now: u64) -> Self {
         let mut bucket = Self::new(requests_per_minute, burst);
-        let old_refill_time = u128::from(self.refill_time.unwrap_or(1));
         let new_refill_time = u128::from(bucket.refill_time.unwrap_or(1));
 
-        // Always round towards more used, or each switch would give some away.
-        let full_at = self.full_at.load(Ordering::Acquire);
-        let missing = u128::from(full_at.saturating_sub(now));
-        let idle = u128::from(now.saturating_sub(full_at));
-        let used = (missing * TOKEN).div_ceil(old_refill_time)
-            + self.excess.saturating_sub(idle * TOKEN / old_refill_time);
-
+        let used = self.used_at(now);
         let fits = used.min(u128::from(burst) * TOKEN);
         let missing = (fits * new_refill_time).div_ceil(TOKEN);
         let missing = u64::try_from(missing).unwrap_or(u64::MAX);
@@ -90,6 +83,23 @@ impl TokenBucket {
         bucket.created = self.created;
         bucket.full_at = AtomicU64::new(now.saturating_add(missing));
         bucket
+    }
+
+    /// Tokens used and not refilled yet, `excess` included, in units of
+    /// 1/[`TOKEN`]. Rounded up, or each change of limit would give some away.
+    fn used_at(&self, now: u64) -> u128 {
+        let refill_time = u128::from(self.refill_time.unwrap_or(1));
+        let full_at = self.full_at.load(Ordering::Acquire);
+        let missing = u128::from(full_at.saturating_sub(now));
+        let idle = u128::from(now.saturating_sub(full_at));
+        (missing * TOKEN).div_ceil(refill_time)
+            + self.excess.saturating_sub(idle * TOKEN / refill_time)
+    }
+
+    /// Whether this bucket is the same as a new one: everything used, under
+    /// this limit or an earlier one, has been refilled.
+    pub fn is_unused(&self) -> bool {
+        self.used_at(self.now()) == 0
     }
 
     fn now(&self) -> u64 {
@@ -313,5 +323,19 @@ mod tests {
         let small = empty.with_limit_at(1, 1, 0);
         assert!(!small.try_consume_at(0));
         assert!(!small.with_limit_at(u32::MAX, u32::MAX, 0).try_consume_at(0));
+    }
+
+    #[test]
+    fn a_bucket_is_unused_once_everything_is_refilled() {
+        let bucket = TokenBucket::new(60, 10);
+        assert_eq!(bucket.used_at(0), 0);
+        assert_eq!(drain(&bucket, 0), 10);
+        assert!(bucket.used_at(10 * SECOND - 1) > 0);
+        assert_eq!(bucket.used_at(10 * SECOND), 0);
+        // One second refills the small bucket, but not what it can't show.
+        let small = bucket.with_limit_at(60, 1, 0);
+        assert!(small.used_at(SECOND) > 0);
+        assert!(small.used_at(10 * SECOND - 1) > 0);
+        assert_eq!(small.used_at(10 * SECOND), 0);
     }
 }
