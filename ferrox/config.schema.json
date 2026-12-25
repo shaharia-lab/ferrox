@@ -490,7 +490,67 @@
         "audience": {
           "type": "string",
           "description": "Expected value of the JWT `aud` claim. Omit to skip audience validation."
-        }
+        },
+        "algorithms": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "enum": ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "EdDSA"]
+          },
+          "description": "Allowed signature algorithms. When omitted, the issuer's keys decide; if `trust_claims` is false, shared-secret algorithms (HS*) are never allowed."
+        },
+        "trust_claims": {
+          "type": "boolean",
+          "description": "Whether the limits in the issuer's tokens are used as they are. Set to true for ferrox-cp. When omitted, works as true and logs a warning at startup. `false` requires `audience` and `policy`, and is not supported yet: the gateway refuses to start."
+        },
+        "policy": { "$ref": "#/definitions/IssuerPolicyConfig" }
+      },
+      "if": {
+        "required": ["trust_claims"],
+        "properties": { "trust_claims": { "const": false } }
+      },
+      "then": {
+        "required": ["audience", "policy"],
+        "properties": { "audience": { "minLength": 1 } }
+      },
+      "else": { "not": { "required": ["policy"] } }
+    },
+    "IssuerPolicyConfig": {
+      "type": "object",
+      "required": ["allowed_models", "default_rate_limit"],
+      "additionalProperties": false,
+      "description": "Limits for an issuer with `trust_claims: false`. A token can only lower them.",
+      "properties": {
+        "allowed_models": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" },
+          "description": "Model aliases the issuer's tokens may use. `[\"*\"]` means all."
+        },
+        "default_rate_limit": {
+          "allOf": [{ "$ref": "#/definitions/RateLimitConfig" }],
+          "description": "Rate limit of a token that has no rate limit claim."
+        },
+        "max_rate_limit": {
+          "allOf": [{ "$ref": "#/definitions/RateLimitConfig" }],
+          "description": "Highest rate limit a token can ask for. Must not be below `default_rate_limit`, which is the default."
+        },
+        "default_token_budget": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Token budget of a token that has no budget claim. Requires `rate_limiting.backend: redis`. When omitted, there is no budget."
+        },
+        "max_token_budget": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Highest token budget a token can ask for. Must not be below `default_token_budget`, which is the default."
+        },
+        "budget_period": { "enum": ["daily", "monthly"] }
+      },
+      "dependencies": {
+        "default_token_budget": ["budget_period"],
+        "max_token_budget": ["default_token_budget"],
+        "budget_period": ["default_token_budget"]
       }
     },
     "EventEndpointConfig": {

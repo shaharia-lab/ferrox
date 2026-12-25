@@ -341,6 +341,50 @@ trusted_issuers:
 | `issuer` | yes | Expected `iss` claim value — must match exactly |
 | `jwks_uri` | yes | URL to fetch the JWKS public keys from |
 | `audience` | no | Expected `aud` claim value — omit to skip validation |
+| `algorithms` | no | Allowed signature algorithms, for example `["RS256", "ES256"]`. `HS*` can't be listed. When omitted, the issuer's keys decide |
+| `trust_claims` | no | Whether the limits in the issuer's tokens are used as they are, see [Issuer policies](#issuer-policies). When omitted, works as `true` and logs a warning at startup |
+| `policy` | with `trust_claims: false` | Limits for the issuer's tokens |
+
+Each `issuer` can be listed only once.
+
+### Issuer policies
+
+> **Not available yet.** The settings are checked, but this version refuses to start with `trust_claims: false`, because it can't enforce a policy.
+
+With `trust_claims: true`, an issuer decides itself what its tokens may do, and a missing limit means unlimited. Use this only for issuers you control, such as ferrox-cp. For any other issuer, set `trust_claims: false` and a `policy`. Its tokens can then lower the limits, but never raise them.
+
+```yaml
+trusted_issuers:
+  - issuer: "https://cp.example.com"
+    jwks_uri: "https://cp.example.com/.well-known/jwks.json"
+    audience: "ferrox"
+    trust_claims: true
+
+  - issuer: "https://partner.example.com"
+    jwks_uri: "https://partner.example.com/.well-known/jwks.json"
+    audience: "ferrox"
+    trust_claims: false
+    policy:
+      allowed_models: ["fast", "smart"]
+      default_rate_limit: { requests_per_minute: 60, burst: 10 }
+      max_rate_limit: { requests_per_minute: 600, burst: 60 }
+      default_token_budget: 100000
+      max_token_budget: 1000000
+      budget_period: monthly
+```
+
+`trust_claims: false` requires an `audience`, so that tokens made for other services can't be used.
+
+| `policy` field | Required | Description |
+|---|---|---|
+| `allowed_models` | yes | Aliases the tokens may use, or `["*"]` |
+| `default_rate_limit` | yes | Limit of a token without a rate limit claim |
+| `max_rate_limit` | no | Highest limit a token can ask for (default: `default_rate_limit`) |
+| `default_token_budget` | no | Budget of a token without a budget claim. When omitted, there is no budget. Requires `rate_limiting.backend: redis`, which enforces budgets |
+| `max_token_budget` | no | Highest budget a token can ask for (default: `default_token_budget`) |
+| `budget_period` | with a budget | `daily` or `monthly` |
+
+An unknown field in `policy` is an error.
 
 ### JWT claims
 

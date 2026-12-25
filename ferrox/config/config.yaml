@@ -268,6 +268,13 @@ models:
 #
 #   - issuer: "https://your-okta-domain.okta.com/oauth2/default"
 #     jwks_uri: "https://your-okta-domain.okta.com/oauth2/default/v1/keys"
+#
+#   # ferrox-cp decides what its clients may do, so its claims are used as they are.
+#   - issuer: "https://cp.example.com"
+#     jwks_uri: "https://cp.example.com/.well-known/jwks.json"
+#     audience: "ferrox"
+#     trust_claims: true
+#     algorithms: ["RS256"]            # optional; allowed signature algorithms
 
 # JWKS cache TTL in seconds (default: 300).
 # Keys are refreshed proactively at 80% of this value in the background.

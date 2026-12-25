@@ -236,6 +236,9 @@ mod tests {
             issuer: TEST_ISSUER.to_string(),
             jwks_uri: format!("{}/jwks.json", TEST_ISSUER),
             audience: None,
+            algorithms: None,
+            trust_claims: None,
+            policy: None,
         }
     }
 

@@ -64,3 +64,4 @@ virtual_keys:
 #     # Local (binary/source): use localhost.  Docker Compose: use http://ferrox-cp:9090/...
 #     jwks_uri: "${CP_JWKS_URI:-http://localhost:9090/.well-known/jwks.json}"
 #     audience: "ferrox"
+#     trust_claims: true
