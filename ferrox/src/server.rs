@@ -178,7 +178,7 @@ mod tests {
     fn build_state_with(config: Config, registry: crate::providers::ProviderRegistry) -> AppState {
         let router = crate::router::ModelRouter::from_config(&config, &registry).unwrap();
         let resolver = crate::classifier::RouteResolver::build(&config, router).unwrap();
-        let jwks_cache = crate::jwks::JwksCache::new(vec![], 300, reqwest::Client::new());
+        let jwks_cache = ferrox_jwks::JwksCache::new(std::time::Duration::from_secs(300)).unwrap();
         AppState {
             config: Arc::new(config),
             providers: Arc::new(registry),

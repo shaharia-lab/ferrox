@@ -446,19 +446,16 @@ pub struct TrustedIssuerConfig {
 }
 
 impl TrustedIssuerConfig {
-    pub fn allows_algorithm(&self, algorithm: Algorithm) -> bool {
+    /// The algorithms that the issuer's tokens may use. `None` leaves it to the
+    /// issuer's keys.
+    pub fn allowed_algorithms(&self) -> Option<&[Algorithm]> {
         match &self.algorithms {
-            Some(allowed) => allowed.contains(&algorithm),
-            None => self.trust_claims != Some(false) || !is_shared_secret(algorithm),
+            Some(allowed) => Some(allowed),
+            None => {
+                (self.trust_claims == Some(false)).then_some(ferrox_jwks::ASYMMETRIC_ALGORITHMS)
+            }
         }
     }
-}
-
-fn is_shared_secret(algorithm: Algorithm) -> bool {
-    matches!(
-        algorithm,
-        Algorithm::HS256 | Algorithm::HS384 | Algorithm::HS512
-    )
 }
 
 /// The limits of an issuer whose own claims are not trusted. The `default_*`
@@ -711,7 +708,10 @@ fn validate_trusted_issuer(
         if algorithms.is_empty() {
             bail!("algorithms must not be empty");
         }
-        if algorithms.iter().copied().any(is_shared_secret) {
+        if algorithms
+            .iter()
+            .any(|a| !ferrox_jwks::ASYMMETRIC_ALGORITHMS.contains(a))
+        {
             bail!("algorithms must not contain HS256, HS384 or HS512");
         }
     }
@@ -1781,27 +1781,25 @@ models:
     #[test]
     fn algorithms_allowed_for_an_issuer() {
         use serde_json::json;
-        for (changes, rs256, ps256, hs256) in [
-            (json!({"trust_claims": true}), true, true, true),
-            (json!({"trust_claims": null}), true, true, true),
-            (json!({"trust_claims": false}), true, true, false),
+        let rs256: &[Algorithm] = &[Algorithm::RS256];
+        for (changes, allowed) in [
+            (json!({"trust_claims": true}), None),
+            (json!({"trust_claims": null}), None),
+            (
+                json!({"trust_claims": false}),
+                Some(ferrox_jwks::ASYMMETRIC_ALGORITHMS),
+            ),
             (
                 json!({"trust_claims": true, "algorithms": ["RS256"]}),
-                true,
-                false,
-                false,
+                Some(rs256),
             ),
             (
                 json!({"trust_claims": false, "algorithms": ["RS256"]}),
-                true,
-                false,
-                false,
+                Some(rs256),
             ),
         ] {
             let issuer = issuer_with(changes.clone()).unwrap();
-            let allowed = [Algorithm::RS256, Algorithm::PS256, Algorithm::HS256]
-                .map(|algorithm| issuer.allows_algorithm(algorithm));
-            assert_eq!(allowed, [rs256, ps256, hs256], "{changes}");
+            assert_eq!(issuer.allowed_algorithms(), allowed, "{changes}");
         }
     }
 }

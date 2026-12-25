@@ -1259,6 +1259,7 @@ dependencies = [
  "deadpool-redis",
  "dotenvy",
  "ferrox-budget",
+ "ferrox-jwks",
  "ferrox-providers",
  "futures",
  "jsonwebtoken",
@@ -1326,6 +1327,22 @@ dependencies = [
  "url",
  "utoipa",
  "uuid",
+]
+
+[[package]]
+name = "ferrox-jwks"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "futures",
+ "jsonwebtoken",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

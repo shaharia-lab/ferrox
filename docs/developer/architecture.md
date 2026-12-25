@@ -42,12 +42,14 @@ flowchart TD
 
 ## Repository layout
 
-This is a Cargo workspace with four crates:
+This is a Cargo workspace with five crates:
 
 - **`ferrox/`** — the gateway binary (this document describes its internals)
 - **`ferrox-cp/`** — the control plane binary (Phase 3, in progress)
 - **`ferrox-budget/`** — when a token budget's periods start and end, shared by
   the gateway and the control plane
+- **`ferrox-jwks/`** — fetches and caches the public keys of JWT issuers, shared
+  by the gateway and the control plane
 - **`ferrox-providers/`** — the provider translation layer, as a reusable library
 
 `ferrox-providers` holds everything needed to translate between the OpenAI wire
@@ -227,7 +229,6 @@ ferrox/src/
   budget_enforcer.rs  BudgetEnforcer trait, RedisBudgetEnforcer (Lua scripts), NoopBudgetEnforcer
   event_dispatcher.rs async webhook dispatcher: mpsc channel → per-endpoint delivery with retry + semaphore
   usage_writer.rs     async batched writer: mpsc channel → background flush to usage_log table
-  jwks.rs             JWKS cache: fetch, TTL refresh, stale fallback, background task
   router.rs           ModelRouter: alias -> Arc<RoutePool>
   openapi.rs          utoipa ApiDoc: OpenAPI 3.x spec served at /api-schema + /openapi.json
   retry.rs            execute_with_retry, is_retryable, backoff_duration
