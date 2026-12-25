@@ -166,7 +166,7 @@ mod tests {
 
     fn make_signing_key_and_signer() -> (SigningKey, JwtSigner) {
         let kp = generate_keypair().expect("keygen ok");
-        let enc_key = [42u8; 32];
+        let enc_key = crate::crypto::encrypt::test_key();
         let encrypted_private_key = encrypt_private_key(&kp.private_key_der, &enc_key);
 
         let signing_key = SigningKey {

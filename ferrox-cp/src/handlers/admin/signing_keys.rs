@@ -174,8 +174,6 @@ mod tests {
     use crate::middleware::admin_auth::require_admin_key;
 
     const ADMIN_KEY: &str = "test-admin-key-for-sk-tests";
-    const TEST_ENC_KEY_HEX: &str =
-        "0000000000000000000000000000000000000000000000000000000000000000";
 
     fn make_state(pool: sqlx::PgPool) -> CpState {
         CpState {
@@ -183,7 +181,7 @@ mod tests {
             config: Arc::new(CpConfig {
                 database_url: String::new(),
                 cp_issuer: "https://ferrox-cp".to_string(),
-                cp_encryption_key: TEST_ENC_KEY_HEX.to_string(),
+                cp_encryption_key: hex::encode(crate::crypto::encrypt::test_key()),
                 admin_key: ADMIN_KEY.to_string(),
                 port: 9090,
             }),
@@ -192,7 +190,7 @@ mod tests {
 
     async fn insert_signing_key(pool: &sqlx::PgPool) -> String {
         let kp = generate_keypair().unwrap();
-        let enc_key = [0u8; 32];
+        let enc_key = crate::crypto::encrypt::test_key();
         let encrypted = encrypt_private_key(&kp.private_key_der, &enc_key);
         sqlx::query("INSERT INTO signing_keys (kid, private_key, public_key) VALUES ($1, $2, $3)")
             .bind(&kp.kid)

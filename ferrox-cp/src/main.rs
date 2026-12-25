@@ -354,7 +354,7 @@ mod tests {
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
     async fn seed_signing_key_inserts_one_key(pool: sqlx::PgPool) {
-        let enc_key = [0u8; 32];
+        let enc_key = crypto::encrypt::test_key();
         seed_signing_key(&pool, &enc_key).await.expect("seed ok");
 
         let repo = SigningKeyRepository::new(&pool);
@@ -374,7 +374,7 @@ mod tests {
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
     async fn seed_signing_key_is_idempotent(pool: sqlx::PgPool) {
-        let enc_key = [0u8; 32];
+        let enc_key = crypto::encrypt::test_key();
         seed_signing_key(&pool, &enc_key)
             .await
             .expect("first seed ok");
@@ -391,7 +391,7 @@ mod tests {
     async fn seed_signing_key_concurrent_calls_produce_one_key(pool: sqlx::PgPool) {
         // Simulate two instances racing to seed simultaneously.
         // Both are given the same pool so they share the same Postgres instance.
-        let enc_key = [0u8; 32];
+        let enc_key = crypto::encrypt::test_key();
         let pool2 = pool.clone();
         let (r1, r2) = tokio::join!(
             seed_signing_key(&pool, &enc_key),
@@ -412,7 +412,7 @@ mod tests {
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
     async fn seed_signing_key_private_key_decrypts(pool: sqlx::PgPool) {
-        let enc_key = [7u8; 32];
+        let enc_key = crypto::encrypt::test_key();
         seed_signing_key(&pool, &enc_key).await.expect("seed ok");
 
         let repo = SigningKeyRepository::new(&pool);

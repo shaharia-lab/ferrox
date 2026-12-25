@@ -94,7 +94,7 @@ mod tests {
     async fn jwks_returns_active_keys(pool: sqlx::PgPool) {
         // Insert an active signing key.
         let kp = generate_keypair().expect("keygen ok");
-        let enc_key = [0u8; 32];
+        let enc_key = crate::crypto::encrypt::test_key();
         let encrypted = encrypt_private_key(&kp.private_key_der, &enc_key);
         sqlx::query("INSERT INTO signing_keys (kid, private_key, public_key) VALUES ($1, $2, $3)")
             .bind(&kp.kid)

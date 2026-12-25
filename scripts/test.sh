@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 
 containers=()
 stop_containers() {
-  if [ "${#containers[@]}" -gt 0 ]; then
+  if [[ "${#containers[@]}" -gt 0 ]]; then
     docker stop --time 1 "${containers[@]}" >/dev/null
   fi
 }
@@ -43,14 +43,14 @@ wait_for() {
 }
 
 # The same images as in CI.
-if [ -z "${DATABASE_URL:-}" ]; then
+if [[ -z "${DATABASE_URL:-}" ]]; then
   # Without fsync, creating the test databases is faster.
   start PostgreSQL 5432 --env POSTGRES_PASSWORD=testpass postgres:16-alpine -c fsync=off
   export DATABASE_URL="postgres://postgres:testpass@$address/postgres"
   # Over TCP: the server that first sets up the database only has a socket.
   wait_for PostgreSQL docker exec "$container" pg_isready --host 127.0.0.1
 fi
-if [ -z "${TEST_REDIS_URL:-}" ]; then
+if [[ -z "${TEST_REDIS_URL:-}" ]]; then
   start Redis 6379 redis:7-alpine
   export TEST_REDIS_URL="redis://$address"
   wait_for Redis docker exec "$container" redis-cli ping
