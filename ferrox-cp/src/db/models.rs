@@ -68,6 +68,8 @@ pub struct Client {
     pub budget_period: Option<String>,
     /// Start of the current budget period.  Reset by the budget checker.
     pub budget_reset_at: Option<DateTime<Utc>>,
+    /// Start of the first budget period, which the others are counted from.
+    pub budget_anchor_at: Option<DateTime<Utc>>,
 }
 
 /// An RSA signing keypair used to issue JWTs.

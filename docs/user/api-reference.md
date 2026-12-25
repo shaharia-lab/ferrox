@@ -765,10 +765,10 @@ Update token budget settings for a client. Both fields must be set together, or 
 { "token_budget": 500000, "budget_period": "monthly" }
 ```
 
-Returns the updated client object. `budget_period` must be `"daily"` or `"monthly"`.
+Returns the updated client object. `budget_period` must be `"daily"` or `"monthly"`. A new budget, or a changed `budget_period`, starts a new [period](virtual-keys.md#budget-periods) now. Changing only `token_budget` does not.
 
 ### POST /api/clients/:id/reactivate
 
 Re-activate a revoked client and reset its budget period. Returns `204 No Content`.
 
-Use this after a client was revoked for exceeding its token budget. The budget counter resets to zero for the new period.
+Use this after a client was revoked for exceeding its token budget. A new budget period starts now. The client needs a new token to use it: tokens issued before still belong to the old period.

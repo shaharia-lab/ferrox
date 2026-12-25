@@ -30,7 +30,7 @@ async fn run_budget_check(db: &sqlx::PgPool) -> Result<(), Box<dyn std::error::E
     let audit_repo = AuditRepository::new(db);
 
     // Step 1: Reset expired budget periods (daily/monthly rollover).
-    match client_repo.reset_expired_budgets().await {
+    match client_repo.reset_expired_budgets(chrono::Utc::now()).await {
         Ok(0) => {}
         Ok(n) => info!(count = n, "budget checker: reset expired budget periods"),
         Err(e) => warn!(error = %e, "budget checker: failed to reset budget periods"),

@@ -1,5 +1,6 @@
 mod auth;
 mod budget_enforcer;
+mod budget_period;
 mod classifier;
 mod config;
 mod event_dispatcher;

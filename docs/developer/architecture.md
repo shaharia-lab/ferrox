@@ -153,6 +153,7 @@ Each table has a typed repository struct (`ClientRepository`, `SigningKeyReposit
 ferrox-cp/src/
   main.rs             startup, MIGRATOR static, axum router wiring, background tasks
   budget.rs           periodic budget checker (revokes over-budget clients every 60s)
+  budget_period.rs    when a budget period starts and ends (same rule as in the gateway)
   config.rs           CpConfig loaded from env vars
   state.rs            CpState (db pool + config, Arc-wrapped)
   ui.rs               SPA handler: include_dir! embedding + MIME-typed serving
@@ -182,6 +183,9 @@ ferrox-cp/migrations/
   20240001000000_initial_schema.sql
   20240002000000_usage_log.sql
   20240003000000_client_budgets.sql
+  20240004000000_usage_log_cache_tokens.sql
+  20240005000000_usage_log_classifier.sql
+  20240006000000_budget_anchor.sql
 
 ferrox-cp/ui/       React SPA (Vite + TypeScript + Tailwind)
   src/
@@ -214,6 +218,7 @@ ferrox/src/
   state.rs            AppState (shared, Arc-wrapped)
   auth.rs             Bearer token auth: static virtual key or JWKS-validated JWT + budget reservation
   budget_enforcer.rs  BudgetEnforcer trait, RedisBudgetEnforcer (Lua scripts), NoopBudgetEnforcer
+  budget_period.rs    when a budget period starts and ends (same rule as in ferrox-cp)
   event_dispatcher.rs async webhook dispatcher: mpsc channel → per-endpoint delivery with retry + semaphore
   usage_writer.rs     async batched writer: mpsc channel → background flush to usage_log table
   jwks.rs             JWKS cache: fetch, TTL refresh, stale fallback, background task

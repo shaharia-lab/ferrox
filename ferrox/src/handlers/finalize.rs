@@ -24,7 +24,7 @@ use futures::stream::BoxStream;
 use futures::{Stream, StreamExt as _};
 use uuid::Uuid;
 
-use crate::budget_enforcer::{BudgetEnforcer, BudgetReservation, ClaimedReservation};
+use crate::budget_enforcer::{BudgetEnforcer, BudgetPeriod, BudgetReservation, ClaimedReservation};
 use crate::classifier::RoutingRecord;
 use crate::error::ProxyError;
 use crate::event_dispatcher::{EventDispatcher, TokenUsageEvent};
@@ -90,7 +90,7 @@ pub(crate) struct RequestFinalizer {
 struct Reconcile {
     enforcer: Arc<dyn BudgetEnforcer>,
     client_id: String,
-    period: String,
+    period: BudgetPeriod,
     reserved: u32,
     actual: u32,
 }
@@ -614,8 +614,12 @@ mod tests {
                 budget_period: Some("daily".into()),
                 budget_reserved_tokens: 64,
             };
-            let reservation =
-                BudgetReservation::new(budget.clone(), client_id.to_string(), "daily".into(), 64);
+            let reservation = BudgetReservation::new(
+                budget.clone(),
+                client_id.to_string(),
+                BudgetPeriod::new("daily".into(), None, chrono::Utc::now()),
+                64,
+            );
             let finalizer = RequestFinalizer::from_parts(
                 usage_writer,
                 event_dispatcher,
