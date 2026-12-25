@@ -80,7 +80,8 @@ The single binary exposes four concerns on the same port (`CP_PORT`, default `90
 A React + TypeScript SPA is embedded in the binary at compile time via `include_dir!`.
 Axum serves it through a `.fallback(serve_spa)` handler — API routes always take
 priority.  The SPA communicates exclusively with the admin REST API using the
-`CP_ADMIN_KEY` stored in `localStorage` after the login screen validates it.
+`CP_ADMIN_KEY`, which the login screen validates and stores in `sessionStorage`. It
+survives a reload, but not closing the tab, and each new tab asks for it.
 
 ```
 GET /  →  serve_spa  →  index.html  →  React Router handles client-side navigation
@@ -193,7 +194,7 @@ ferrox-cp/ui/       React SPA (Vite + TypeScript + Tailwind)
   src/
     pages/          Dashboard, Clients, ClientDetail, SigningKeys, AuditLog, Login
     components/     Layout sidebar, minimal Tailwind UI kit
-    api.ts          typed fetch wrapper, localStorage key storage
+    api.ts          typed fetch wrapper, sessionStorage key storage
   dist/
     index.html      placeholder (real build output is git-ignored)
 ```

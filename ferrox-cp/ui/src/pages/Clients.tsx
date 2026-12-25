@@ -342,7 +342,7 @@ export default function Clients() {
           <p className="text-sm text-gray-600">
             Are you sure you want to revoke{' '}
             <strong>{revokeClient?.name}</strong>? All future token exchanges
-            will be rejected. This cannot be undone.
+            will be rejected. Only the API can reactivate it.
           </p>
           {revokeMut.isError && (
             <p className="text-sm text-red-600">

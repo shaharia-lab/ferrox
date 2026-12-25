@@ -11,20 +11,26 @@ export default function Login({ onLogin }: Readonly<{ onLogin: () => void }>) {
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
-    if (!key.trim()) {
+    const adminKey = key.trim()
+    if (!adminKey) {
       setError('Admin key is required')
       return
     }
-    // Verify before persisting — avoids a stale invalid key in localStorage.
+    // It is sent in a header, which cannot carry other characters.
+    if (!/^[ -~]+$/.test(adminKey)) {
+      setError('The admin key can only contain letters, digits and symbols on a US keyboard')
+      return
+    }
+    // Verify before persisting — avoids storing an invalid key.
     try {
       const res = await fetch('/api/clients?limit=1', {
-        headers: { Authorization: `Bearer ${key.trim()}` },
+        headers: { Authorization: `Bearer ${adminKey}` },
       })
       if (res.status === 401 || res.status === 403) {
         setError('Invalid admin key')
         return
       }
-      setAdminKey(key.trim())
+      setAdminKey(adminKey)
       onLogin()
     } catch {
       setError('Could not reach the control plane API')

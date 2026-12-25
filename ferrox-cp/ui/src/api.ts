@@ -1,15 +1,19 @@
 const STORAGE_KEY = 'ferrox_admin_key'
 
+// The key is kept only until the tab is closed. Earlier versions kept it in
+// localStorage, without an end: remove what they left there.
+localStorage.removeItem(STORAGE_KEY)
+
 export function getAdminKey(): string | null {
-  return localStorage.getItem(STORAGE_KEY)
+  return sessionStorage.getItem(STORAGE_KEY)
 }
 
 export function setAdminKey(key: string): void {
-  localStorage.setItem(STORAGE_KEY, key)
+  sessionStorage.setItem(STORAGE_KEY, key)
 }
 
 export function clearAdminKey(): void {
-  localStorage.removeItem(STORAGE_KEY)
+  sessionStorage.removeItem(STORAGE_KEY)
 }
 
 function authHeaders(): Record<string, string> {
