@@ -42,10 +42,12 @@ flowchart TD
 
 ## Repository layout
 
-This is a Cargo workspace with three crates:
+This is a Cargo workspace with four crates:
 
 - **`ferrox/`** — the gateway binary (this document describes its internals)
 - **`ferrox-cp/`** — the control plane binary (Phase 3, in progress)
+- **`ferrox-budget/`** — when a token budget's periods start and end, shared by
+  the gateway and the control plane
 - **`ferrox-providers/`** — the provider translation layer, as a reusable library
 
 `ferrox-providers` holds everything needed to translate between the OpenAI wire
@@ -183,6 +185,9 @@ ferrox-cp/migrations/
   20240001000000_initial_schema.sql
   20240002000000_usage_log.sql
   20240003000000_client_budgets.sql
+  20240004000000_usage_log_cache_tokens.sql
+  20240005000000_usage_log_classifier.sql
+  20240006000000_budget_anchor.sql
 
 ferrox-cp/ui/       React SPA (Vite + TypeScript + Tailwind)
   src/

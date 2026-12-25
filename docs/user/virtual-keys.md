@@ -165,7 +165,8 @@ Ferrox reads optional custom claims from a `ferrox` object in the JWT payload to
       "burst": 20
     },
     "token_budget": 500000,
-    "budget_period": "monthly"
+    "budget_period": "monthly",
+    "budget_anchor": 1735689600
   }
 }
 ```
@@ -181,6 +182,7 @@ Ferrox reads optional custom claims from a `ferrox` object in the JWT payload to
 | `ferrox.rate_limit.burst` | integer | No rate limit |
 | `ferrox.token_budget` | integer | No budget enforcement |
 | `ferrox.budget_period` | string (`"daily"` or `"monthly"`) | No budget enforcement |
+| `ferrox.budget_anchor` | integer (Unix seconds) | The period starts with the first request, see [Budget periods](#budget-periods) |
 
 ### How a budget is charged
 
@@ -197,6 +199,22 @@ answers without reporting usage, the 4096-token reservation stays charged.
 
 On a [classified alias](routing.md#classified-aliases), the tokens the classifier
 itself uses are recorded with the request but never charged to the budget.
+
+### Budget periods
+
+`ferrox.budget_anchor` is the time a client's first budget period started. Later periods start a whole number of days or calendar months after it, in UTC. A monthly budget that started on the 31st starts on the last day of a shorter month. The gateway's count of used tokens starts again from zero with each period, without a new token.
+
+The control plane also revokes a client whose recorded usage goes over its budget. That client stays revoked when the next period starts, until someone reactivates it.
+
+The control plane sets the anchor when:
+
+- a client gets a budget
+- its `budget_period` changes (changing only `token_budget` does not start a new period)
+- it is reactivated
+
+Tokens issued before that keep the old anchor, so a reactivated client needs a new token.
+
+Without the claim, a period starts with the first request and lasts 1 or 31 days.
 
 ### Key rotation
 

@@ -1,3 +1,5 @@
+use chrono::{DateTime, Utc};
+use ferrox_budget::current_period;
 use uuid::Uuid;
 
 use crate::db::error::RepoError;
@@ -36,14 +38,16 @@ impl<'a> ClientRepository<'a> {
             r#"
             INSERT INTO clients
                 (name, description, key_prefix, api_key_hash, allowed_models, rpm, burst,
-                 token_ttl_seconds, token_budget, budget_period, budget_reset_at)
+                 token_ttl_seconds, token_budget, budget_period, budget_reset_at,
+                 budget_anchor_at)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-                    CASE WHEN $9 IS NOT NULL THEN now() ELSE NULL END)
+                    CASE WHEN $9 IS NOT NULL THEN date_trunc('second', now()) END,
+                    CASE WHEN $9 IS NOT NULL THEN date_trunc('second', now()) END)
             RETURNING
                 id, name, description, key_prefix, api_key_hash,
                 allowed_models, rpm, burst, token_ttl_seconds,
                 active, created_at, revoked_at,
-                token_budget, budget_period, budget_reset_at
+                token_budget, budget_period, budget_reset_at, budget_anchor_at
             "#,
         )
         .bind(name)
@@ -76,7 +80,7 @@ impl<'a> ClientRepository<'a> {
             SELECT id, name, description, key_prefix, api_key_hash,
                    allowed_models, rpm, burst, token_ttl_seconds,
                    active, created_at, revoked_at,
-                token_budget, budget_period, budget_reset_at
+                token_budget, budget_period, budget_reset_at, budget_anchor_at
             FROM clients
             WHERE id = $1
             "#,
@@ -99,7 +103,7 @@ impl<'a> ClientRepository<'a> {
             SELECT id, name, description, key_prefix, api_key_hash,
                    allowed_models, rpm, burst, token_ttl_seconds,
                    active, created_at, revoked_at,
-                token_budget, budget_period, budget_reset_at
+                token_budget, budget_period, budget_reset_at, budget_anchor_at
             FROM clients
             WHERE active = true
               AND key_prefix = $1
@@ -119,7 +123,7 @@ impl<'a> ClientRepository<'a> {
             SELECT id, name, description, key_prefix, api_key_hash,
                    allowed_models, rpm, burst, token_ttl_seconds,
                    active, created_at, revoked_at,
-                token_budget, budget_period, budget_reset_at
+                token_budget, budget_period, budget_reset_at, budget_anchor_at
             FROM clients
             ORDER BY created_at ASC
             LIMIT $1 OFFSET $2
@@ -165,28 +169,37 @@ impl<'a> ClientRepository<'a> {
     }
 
     /// Update budget settings for a client.
+    ///
+    /// A new budget, or one with another period, starts now. Changing only the
+    /// amount does not start a new period.
     pub async fn update_budget(
         &self,
         id: Uuid,
         token_budget: Option<i64>,
         budget_period: Option<&str>,
     ) -> Result<Client, RepoError> {
-        // When setting a budget for the first time, initialize budget_reset_at to now.
         let client = sqlx::query_as::<_, Client>(
             r#"
             UPDATE clients
             SET token_budget = $2,
                 budget_period = $3,
                 budget_reset_at = CASE
-                    WHEN $2 IS NOT NULL AND budget_reset_at IS NULL THEN now()
                     WHEN $2 IS NULL THEN NULL
+                    WHEN budget_anchor_at IS NULL OR budget_period IS DISTINCT FROM $3
+                        THEN date_trunc('second', now())
                     ELSE budget_reset_at
+                END,
+                budget_anchor_at = CASE
+                    WHEN $2 IS NULL THEN NULL
+                    WHEN budget_anchor_at IS NULL OR budget_period IS DISTINCT FROM $3
+                        THEN date_trunc('second', now())
+                    ELSE budget_anchor_at
                 END
             WHERE id = $1
             RETURNING id, name, description, key_prefix, api_key_hash,
                       allowed_models, rpm, burst, token_ttl_seconds,
                       active, created_at, revoked_at,
-                      token_budget, budget_period, budget_reset_at
+                      token_budget, budget_period, budget_reset_at, budget_anchor_at
             "#,
         )
         .bind(id)
@@ -205,7 +218,9 @@ impl<'a> ClientRepository<'a> {
         let rows = sqlx::query(
             r#"
             UPDATE clients
-            SET active = true, revoked_at = NULL, budget_reset_at = now()
+            SET active = true, revoked_at = NULL,
+                budget_reset_at = date_trunc('second', now()),
+                budget_anchor_at = date_trunc('second', now())
             WHERE id = $1 AND active = false
             "#,
         )
@@ -247,32 +262,52 @@ impl<'a> ClientRepository<'a> {
         Ok(rows)
     }
 
-    /// Reset `budget_reset_at` to the next period boundary for clients
-    /// whose current period has expired.
-    pub async fn reset_expired_budgets(&self) -> Result<u64, RepoError> {
-        let result = sqlx::query(
+    /// Move `budget_reset_at` to the start of the current period for active
+    /// clients whose period has ended by `now`. Returns how many there were.
+    pub async fn reset_expired_budgets(&self, now: DateTime<Utc>) -> Result<u64, RepoError> {
+        // A control plane from before `budget_anchor_at` leaves it empty.
+        let clients: Vec<(Uuid, String, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
             r#"
-            UPDATE clients
-            SET budget_reset_at = CASE budget_period
-                WHEN 'daily' THEN budget_reset_at + INTERVAL '1 day'
-                WHEN 'monthly' THEN budget_reset_at + INTERVAL '1 month'
-                ELSE budget_reset_at
-            END
+            SELECT id, budget_period, budget_reset_at,
+                   COALESCE(budget_anchor_at, date_trunc('second', budget_reset_at))
+            FROM clients
             WHERE active = true
               AND token_budget IS NOT NULL
               AND budget_reset_at IS NOT NULL
               AND budget_period IS NOT NULL
-              AND (
-                  (budget_period = 'daily' AND budget_reset_at + INTERVAL '1 day' <= now())
-                  OR (budget_period = 'monthly' AND budget_reset_at + INTERVAL '1 month' <= now())
-              )
             "#,
         )
-        .execute(self.db)
+        .fetch_all(self.db)
         .await
         .map_err(RepoError::Database)?;
 
-        Ok(result.rows_affected())
+        let mut updated = 0;
+        for (id, period, reset_at, anchor) in clients {
+            let Some((start, _)) = current_period(anchor, &period, now) else {
+                continue;
+            };
+            if start == reset_at {
+                continue;
+            }
+            // Not if the budget has been changed or restarted meanwhile.
+            updated += sqlx::query(
+                r#"
+                UPDATE clients
+                SET budget_reset_at = $2, budget_anchor_at = $3
+                WHERE id = $1 AND budget_reset_at = $4 AND budget_period = $5
+                "#,
+            )
+            .bind(id)
+            .bind(start)
+            .bind(anchor)
+            .bind(reset_at)
+            .bind(period)
+            .execute(self.db)
+            .await
+            .map_err(RepoError::Database)?
+            .rows_affected();
+        }
+        Ok(updated)
     }
 }
 
@@ -555,5 +590,152 @@ mod tests {
         assert_eq!(repo.count_active().await.unwrap(), 2);
         repo.revoke(a.id).await.unwrap();
         assert_eq!(repo.count_active().await.unwrap(), 1);
+    }
+
+    async fn budget_client(repo: &ClientRepository<'_>, period: &str) -> Client {
+        let models = ["*".to_string()];
+        repo.create(
+            "budget",
+            None,
+            "pfx_budg",
+            "hash",
+            &models,
+            10,
+            5,
+            900,
+            Some(1000),
+            Some(period),
+        )
+        .await
+        .unwrap()
+    }
+
+    /// Pretend that the client's budget started at `start`.
+    async fn start_budget_at(pool: &sqlx::PgPool, start: DateTime<Utc>) {
+        sqlx::query("UPDATE clients SET budget_anchor_at = $1, budget_reset_at = $1")
+            .bind(start)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    fn at(time: &str) -> DateTime<Utc> {
+        time.parse().unwrap()
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    async fn periods_are_counted_from_the_anchor(pool: sqlx::PgPool) {
+        let repo = ClientRepository::new(&pool);
+        let id = budget_client(&repo, "monthly").await.id;
+        let anchor = at("2025-01-31T06:00:00Z");
+        start_budget_at(&pool, anchor).await;
+        for (now, updated, start) in [
+            ("2025-02-28T05:59:59Z", 0, "2025-01-31T06:00:00Z"),
+            ("2025-02-28T06:00:00Z", 1, "2025-02-28T06:00:00Z"),
+            ("2025-03-30T06:00:00Z", 0, "2025-02-28T06:00:00Z"),
+            // Back to the 31st, and over several periods at once.
+            ("2025-08-01T00:00:00Z", 1, "2025-07-31T06:00:00Z"),
+        ] {
+            assert_eq!(repo.reset_expired_budgets(at(now)).await.unwrap(), updated);
+            let client = repo.find_by_id(id).await.unwrap().unwrap();
+            assert_eq!(client.budget_reset_at, Some(at(start)), "{now}");
+            assert_eq!(client.budget_anchor_at, Some(anchor), "{now}");
+        }
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    async fn only_a_new_budget_or_period_starts_a_new_period(pool: sqlx::PgPool) {
+        let repo = ClientRepository::new(&pool);
+        let created = budget_client(&repo, "daily").await;
+        let id = created.id;
+        assert!(created.budget_anchor_at.is_some());
+        assert_eq!(created.budget_anchor_at, created.budget_reset_at);
+
+        let old = at("2025-01-31T06:00:00Z");
+        start_budget_at(&pool, old).await;
+        let client = repo
+            .update_budget(id, Some(5), Some("daily"))
+            .await
+            .unwrap();
+        assert_eq!(client.budget_anchor_at, Some(old));
+        assert_eq!(client.budget_reset_at, Some(old));
+
+        let restarted = |client: &Client| {
+            assert!(client.budget_anchor_at.unwrap() > old);
+            assert_eq!(client.budget_anchor_at, client.budget_reset_at);
+        };
+        restarted(
+            &repo
+                .update_budget(id, Some(5), Some("monthly"))
+                .await
+                .unwrap(),
+        );
+
+        start_budget_at(&pool, old).await;
+        let client = repo.update_budget(id, None, None).await.unwrap();
+        assert_eq!(
+            (client.budget_anchor_at, client.budget_reset_at),
+            (None, None)
+        );
+        restarted(
+            &repo
+                .update_budget(id, Some(5), Some("daily"))
+                .await
+                .unwrap(),
+        );
+
+        start_budget_at(&pool, old).await;
+        repo.revoke(id).await.unwrap();
+        repo.reactivate(id).await.unwrap();
+        restarted(&repo.find_by_id(id).await.unwrap().unwrap());
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    async fn a_missing_anchor_is_filled_in(pool: sqlx::PgPool) {
+        let repo = ClientRepository::new(&pool);
+        let id = budget_client(&repo, "daily").await.id;
+        // As written by a control plane from before the column existed.
+        let start = at("2025-03-01T00:00:00.5Z");
+        sqlx::query("UPDATE clients SET budget_anchor_at = NULL, budget_reset_at = $1")
+            .bind(start)
+            .execute(&pool)
+            .await
+            .unwrap();
+        repo.reset_expired_budgets(at("2025-03-01T12:00:00Z"))
+            .await
+            .unwrap();
+        let client = repo.find_by_id(id).await.unwrap().unwrap();
+        assert_eq!(client.budget_anchor_at, Some(at("2025-03-01T00:00:00Z")));
+        assert_eq!(client.budget_reset_at, client.budget_anchor_at);
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn the_migration_keeps_the_period_of_existing_budgets(pool: sqlx::PgPool) {
+        const ANCHOR_MIGRATION: i64 = 20240006000000;
+        for migration in crate::MIGRATOR.iter() {
+            if migration.version == ANCHOR_MIGRATION {
+                sqlx::query(
+                    "INSERT INTO clients (name, key_prefix, api_key_hash, allowed_models, \
+                     token_budget, budget_period, budget_reset_at) VALUES \
+                     ('budget', 'pfx1', 'hash', '{*}', 5, 'daily', '2025-03-01T00:00:00.5Z'), \
+                     ('no budget', 'pfx2', 'hash', '{*}', NULL, NULL, NULL)",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+            sqlx::raw_sql(sqlx::AssertSqlSafe(migration.sql.as_str()))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        type Row = (Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+        let rows: Vec<Row> =
+            sqlx::query_as("SELECT budget_reset_at, budget_anchor_at FROM clients ORDER BY name")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        let start = Some(at("2025-03-01T00:00:00Z"));
+        assert_eq!(rows, [(start, start), (None, None)]);
     }
 }

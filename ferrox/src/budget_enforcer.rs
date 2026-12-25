@@ -3,12 +3,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use deadpool_redis::Pool;
+use ferrox_budget::current_period;
 
 /// Pre-request budget reservation + post-response reconciliation.
 ///
-/// Uses Redis as a fast distributed counter. The key pattern is
-/// `ferrox:budget:{client_id}:{period}` with a TTL matching the budget period.
+/// Uses Redis as a fast distributed counter, one per client and
+/// [`BudgetPeriod`].
 ///
 /// The reserve-then-reconcile pattern avoids the TOCTOU race:
 /// 1. `reserve_tokens`: atomically checks budget AND increments the counter
@@ -27,7 +29,7 @@ pub trait BudgetEnforcer: Send + Sync {
     async fn reserve_tokens(
         &self,
         client_id: &str,
-        period: &str,
+        period: &BudgetPeriod,
         budget: i64,
         estimated_tokens: u32,
     ) -> Result<(), Option<Duration>>;
@@ -35,7 +37,60 @@ pub trait BudgetEnforcer: Send + Sync {
     /// Reconcile the reservation with actual token usage.
     /// If `actual < reserved`, refunds the difference.
     /// If `actual > reserved`, increments by the difference.
-    async fn reconcile_tokens(&self, client_id: &str, period: &str, reserved: u32, actual: u32);
+    async fn reconcile_tokens(
+        &self,
+        client_id: &str,
+        period: &BudgetPeriod,
+        reserved: u32,
+        actual: u32,
+    );
+}
+
+const DAY: Duration = Duration::from_secs(86_400);
+
+/// The period of one request's budget. A reservation keeps it, so that the
+/// correction goes to the same counter even if the period ends meanwhile.
+#[derive(Debug, Clone)]
+pub struct BudgetPeriod {
+    /// `daily` or `monthly`.
+    name: String,
+    /// `None` when the token does not say when its budget started. The counter
+    /// then starts with the first request.
+    current: Option<CurrentPeriod>,
+}
+
+#[derive(Debug, Clone)]
+struct CurrentPeriod {
+    start: DateTime<Utc>,
+    ends_in: Duration,
+}
+
+impl BudgetPeriod {
+    /// `anchor` is the start of the client's first period, in Unix seconds.
+    pub fn new(name: String, anchor: Option<i64>, now: DateTime<Utc>) -> Self {
+        let current = anchor
+            .and_then(|secs| DateTime::from_timestamp(secs, 0))
+            .and_then(|anchor| current_period(anchor, &name, now))
+            .and_then(|(start, end)| {
+                let ends_in = (end - now).to_std().ok()?;
+                Some(CurrentPeriod { start, ends_in })
+            });
+        Self { name, current }
+    }
+
+    fn ends_in(&self) -> Option<Duration> {
+        self.current.as_ref().map(|current| current.ends_in)
+    }
+
+    /// How long to keep the counter. One with a known period stays a day longer,
+    /// for requests that are still running when the period ends.
+    fn ttl(&self) -> Duration {
+        match (self.ends_in(), self.name.as_str()) {
+            (Some(ends_in), _) => ends_in + DAY,
+            (None, "monthly") => DAY * 31, // conservative upper bound
+            (None, _) => DAY,
+        }
+    }
 }
 
 /// No-op enforcer used when Redis is not configured.
@@ -47,7 +102,7 @@ impl BudgetEnforcer for NoopBudgetEnforcer {
     async fn reserve_tokens(
         &self,
         _client_id: &str,
-        _period: &str,
+        _period: &BudgetPeriod,
         _budget: i64,
         _estimated_tokens: u32,
     ) -> Result<(), Option<Duration>> {
@@ -57,7 +112,7 @@ impl BudgetEnforcer for NoopBudgetEnforcer {
     async fn reconcile_tokens(
         &self,
         _client_id: &str,
-        _period: &str,
+        _period: &BudgetPeriod,
         _reserved: u32,
         _actual: u32,
     ) {
@@ -77,6 +132,14 @@ impl RedisBudgetEnforcer {
             pool,
             key_prefix,
             fail_open,
+        }
+    }
+
+    fn key(&self, client_id: &str, period: &BudgetPeriod) -> String {
+        let key = format!("{}budget:{client_id}:{}", self.key_prefix, period.name);
+        match &period.current {
+            Some(current) => format!("{key}:{}", current.start.timestamp()),
+            None => key,
         }
     }
 }
@@ -128,25 +191,17 @@ end
 return new_val
 "#;
 
-fn period_ttl_secs(period: &str) -> i64 {
-    match period {
-        "daily" => 86400,
-        "monthly" => 86400 * 31, // conservative upper bound
-        _ => 86400,
-    }
-}
-
 #[async_trait]
 impl BudgetEnforcer for RedisBudgetEnforcer {
     async fn reserve_tokens(
         &self,
         client_id: &str,
-        period: &str,
+        period: &BudgetPeriod,
         budget: i64,
         estimated_tokens: u32,
     ) -> Result<(), Option<Duration>> {
-        let redis_key = format!("{}budget:{}:{}", self.key_prefix, client_id, period);
-        let ttl = period_ttl_secs(period);
+        let redis_key = self.key(client_id, period);
+        let ttl = period.ttl();
 
         let mut conn = match self.pool.get().await {
             Ok(c) => c,
@@ -161,7 +216,7 @@ impl BudgetEnforcer for RedisBudgetEnforcer {
             .key(&redis_key)
             .arg(estimated_tokens as i64)
             .arg(budget)
-            .arg(ttl)
+            .arg(ttl.as_secs())
             .invoke_async(&mut conn)
             .await;
 
@@ -172,7 +227,8 @@ impl BudgetEnforcer for RedisBudgetEnforcer {
                     client_id = %client_id,
                     "budget exhausted — blocking request"
                 );
-                Err(u64::try_from(wait_ms).ok().map(Duration::from_millis))
+                let expires_in = u64::try_from(wait_ms).ok().map(Duration::from_millis);
+                Err(expires_in.map(|expires_in| period.ends_in().unwrap_or(expires_in)))
             }
             Err(e) => {
                 tracing::warn!(error = %e, client_id = %client_id, "Redis script error in budget reservation");
@@ -181,13 +237,19 @@ impl BudgetEnforcer for RedisBudgetEnforcer {
         }
     }
 
-    async fn reconcile_tokens(&self, client_id: &str, period: &str, reserved: u32, actual: u32) {
+    async fn reconcile_tokens(
+        &self,
+        client_id: &str,
+        period: &BudgetPeriod,
+        reserved: u32,
+        actual: u32,
+    ) {
         let delta = actual as i64 - reserved as i64;
         if delta == 0 {
             return;
         }
 
-        let redis_key = format!("{}budget:{}:{}", self.key_prefix, client_id, period);
+        let redis_key = self.key(client_id, period);
 
         let mut conn = match self.pool.get().await {
             Ok(c) => c,
@@ -245,7 +307,7 @@ pub struct BudgetReservation(Arc<ReservationInner>);
 struct ReservationInner {
     enforcer: Arc<dyn BudgetEnforcer>,
     client_id: String,
-    period: String,
+    period: BudgetPeriod,
     reserved: u32,
     armed: AtomicBool,
 }
@@ -254,7 +316,7 @@ struct ReservationInner {
 pub struct ClaimedReservation {
     pub enforcer: Arc<dyn BudgetEnforcer>,
     pub client_id: String,
-    pub period: String,
+    pub period: BudgetPeriod,
     pub reserved: u32,
 }
 
@@ -262,7 +324,7 @@ impl BudgetReservation {
     pub fn new(
         enforcer: Arc<dyn BudgetEnforcer>,
         client_id: String,
-        period: String,
+        period: BudgetPeriod,
         reserved: u32,
     ) -> Self {
         Self(Arc::new(ReservationInner {
@@ -305,7 +367,7 @@ impl Drop for ReservationInner {
         };
         let enforcer = self.enforcer.clone();
         let client_id = std::mem::take(&mut self.client_id);
-        let period = std::mem::take(&mut self.period);
+        let period = self.period.clone();
         let reserved = self.reserved;
         handle.spawn(async move {
             enforcer
@@ -336,17 +398,23 @@ impl BudgetEnforcer for RecordingBudget {
     async fn reserve_tokens(
         &self,
         _: &str,
-        _: &str,
+        _: &BudgetPeriod,
         _: i64,
         _: u32,
     ) -> Result<(), Option<Duration>> {
         self.reserves.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
-    async fn reconcile_tokens(&self, client_id: &str, period: &str, reserved: u32, actual: u32) {
+    async fn reconcile_tokens(
+        &self,
+        client_id: &str,
+        period: &BudgetPeriod,
+        reserved: u32,
+        actual: u32,
+    ) {
         self.calls.lock().unwrap().push((
             client_id.to_string(),
-            period.to_string(),
+            period.name.clone(),
             reserved,
             actual,
         ));
@@ -357,23 +425,28 @@ impl BudgetEnforcer for RecordingBudget {
 mod tests {
     use super::*;
 
+    /// A daily budget of a token without an anchor.
+    fn daily() -> BudgetPeriod {
+        BudgetPeriod::new("daily".into(), None, Utc::now())
+    }
+
     #[tokio::test]
     async fn noop_enforcer_always_allows() {
         let enforcer = NoopBudgetEnforcer;
         assert!(
             enforcer
-                .reserve_tokens("client-1", "daily", 1000, 500)
+                .reserve_tokens("client-1", &daily(), 1000, 500)
                 .await
                 .is_ok()
         );
         // reconcile should not panic
         enforcer
-            .reconcile_tokens("client-1", "daily", 500, 300)
+            .reconcile_tokens("client-1", &daily(), 500, 300)
             .await;
     }
 
     fn reservation(budget: &Arc<RecordingBudget>) -> BudgetReservation {
-        BudgetReservation::new(budget.clone(), "c1".into(), "daily".into(), 4096)
+        BudgetReservation::new(budget.clone(), "c1".into(), daily(), 4096)
     }
 
     #[tokio::test]
@@ -399,7 +472,7 @@ mod tests {
         let r = reservation(&budget);
         let claimed = r.clone().claim().expect("first claim");
         assert_eq!(
-            (claimed.client_id.as_str(), claimed.period.as_str()),
+            (claimed.client_id.as_str(), claimed.period.name.as_str()),
             ("c1", "daily")
         );
         assert_eq!(claimed.reserved, 4096);
@@ -417,14 +490,32 @@ mod tests {
         assert!(budget.reconciles().is_empty());
     }
 
-    #[tokio::test]
-    async fn period_ttl_daily() {
-        assert_eq!(period_ttl_secs("daily"), 86400);
+    fn at(time: &str) -> DateTime<Utc> {
+        time.parse().unwrap()
     }
 
-    #[tokio::test]
-    async fn period_ttl_monthly() {
-        assert_eq!(period_ttl_secs("monthly"), 86400 * 31);
+    #[test]
+    fn a_period_without_an_anchor_starts_with_the_first_request() {
+        let now = Utc::now();
+        // Also when the anchor makes no sense.
+        for anchor in [None, Some(i64::MAX)] {
+            for (name, ttl) in [("daily", DAY), ("monthly", DAY * 31)] {
+                let period = BudgetPeriod::new(name.into(), anchor, now);
+                assert!(period.current.is_none());
+                assert_eq!(period.ttl(), ttl);
+            }
+        }
+    }
+
+    #[test]
+    fn a_period_with_an_anchor_ends_at_a_known_time() {
+        let anchor = at("2025-01-31T06:00:00Z").timestamp();
+        let now = at("2025-03-30T06:00:00Z");
+        let period = BudgetPeriod::new("monthly".into(), Some(anchor), now);
+        assert_eq!(period.ends_in(), Some(DAY));
+        assert_eq!(period.ttl(), DAY * 2);
+        let start = period.current.unwrap().start;
+        assert_eq!(start, at("2025-02-28T06:00:00Z"));
     }
 
     // ── Tests against a real Redis ───────────────────────────────────────────
@@ -469,12 +560,12 @@ mod tests {
             for (reserved, actual, want) in [(600, 700, 700), (600, 100, 800), (5000, 0, 0)] {
                 assert!(
                     budget
-                        .reserve_tokens("c", "daily", 10_000, 600)
+                        .reserve_tokens("c", &daily(), 10_000, 600)
                         .await
                         .is_ok()
                 );
                 budget
-                    .reconcile_tokens("c", "daily", reserved, actual)
+                    .reconcile_tokens("c", &daily(), reserved, actual)
                     .await;
                 let (used, ttl) = counter(&budget, &mut conn).await;
                 assert_eq!(used, Some(want));
@@ -487,10 +578,15 @@ mod tests {
         async fn a_correction_after_the_period_creates_no_counter() {
             let (budget, mut conn) = test_redis().await;
             for actual in [0, 1_000_000] {
-                budget.reconcile_tokens("c", "daily", 600, actual).await;
+                budget.reconcile_tokens("c", &daily(), 600, actual).await;
                 assert_eq!(counter(&budget, &mut conn).await, (None, -2));
             }
-            assert!(budget.reserve_tokens("c", "daily", 1000, 600).await.is_ok());
+            assert!(
+                budget
+                    .reserve_tokens("c", &daily(), 1000, 600)
+                    .await
+                    .is_ok()
+            );
         }
 
         #[tokio::test]
@@ -504,7 +600,7 @@ mod tests {
 
             assert!(
                 budget
-                    .reserve_tokens("c", "daily", 1000, 600)
+                    .reserve_tokens("c", &daily(), 1000, 600)
                     .await
                     .is_err()
             );
@@ -516,18 +612,54 @@ mod tests {
         #[tokio::test]
         #[ignore = "needs Redis"]
         async fn an_exceeded_budget_tells_when_it_resets() {
-            const DAY: Duration = Duration::from_secs(86_400);
             let (budget, _) = test_redis().await;
-            assert_eq!(budget.reserve_tokens("c", "daily", 1000, 600).await, Ok(()));
-            let result = budget.reserve_tokens("c", "daily", 1000, 600).await;
+            assert_eq!(
+                budget.reserve_tokens("c", &daily(), 1000, 600).await,
+                Ok(())
+            );
+            let result = budget.reserve_tokens("c", &daily(), 1000, 600).await;
             let wait = result.unwrap_err().expect("a wait");
             assert!(
                 wait <= DAY && wait > DAY - Duration::from_secs(60),
                 "{wait:?}"
             );
             // The next period would not help: one reservation is over budget.
-            let result = budget.reserve_tokens("c", "daily", 500, 600).await;
+            let result = budget.reserve_tokens("c", &daily(), 500, 600).await;
             assert_eq!(result, Err(None));
+        }
+
+        #[tokio::test]
+        #[ignore = "needs Redis"]
+        async fn each_period_has_its_own_counter() {
+            let (budget, _) = test_redis().await;
+            let anchor = Some(at("2025-03-01T00:00:00Z").timestamp());
+            let on = |now| BudgetPeriod::new("daily".into(), anchor, at(now));
+            let (today, tomorrow) = (on("2025-03-05T23:00:00Z"), on("2025-03-06T00:00:00Z"));
+
+            assert_eq!(budget.reserve_tokens("c", &today, 1000, 600).await, Ok(()));
+            // The wait is until the period ends, not until the counter expires.
+            let hour = Duration::from_secs(3600);
+            let result = budget.reserve_tokens("c", &today, 1000, 600).await;
+            assert_eq!(result, Err(Some(hour)));
+            assert_eq!(
+                budget.reserve_tokens("c", &tomorrow, 1000, 600).await,
+                Ok(())
+            );
+
+            // Today's request turns out to be large: tomorrow's budget is not touched.
+            budget.reconcile_tokens("c", &today, 600, 5000).await;
+            assert_eq!(
+                budget.reserve_tokens("c", &tomorrow, 1000, 400).await,
+                Ok(())
+            );
+
+            // A reactivated client has a new anchor, and so a new budget.
+            let now = at("2025-03-05T23:00:00Z");
+            let reactivated = BudgetPeriod::new("daily".into(), Some(now.timestamp()), now);
+            assert_eq!(
+                budget.reserve_tokens("c", &reactivated, 1000, 600).await,
+                Ok(())
+            );
         }
     }
 }

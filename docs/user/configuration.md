@@ -357,6 +357,7 @@ Clients pass a JWT as the Bearer token. Ferrox reads the following custom claims
 | `ferrox.rate_limit.burst` | integer | Burst capacity |
 | `ferrox.token_budget` | integer | Max tokens per budget period (omitted if unlimited) |
 | `ferrox.budget_period` | string | `"daily"` or `"monthly"` (omitted if unlimited) |
+| `ferrox.budget_anchor` | integer | Start of the first [budget period](virtual-keys.md#budget-periods), in Unix seconds |
 
 All Ferrox-specific claims are optional. If `ferrox.allowed_models` is absent, the token may access all aliases. Budget claims are set automatically when a client has a token budget configured in the control plane.
 

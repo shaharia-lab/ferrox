@@ -13,7 +13,7 @@ use serde::de::IgnoredAny;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
-use crate::budget_enforcer::BudgetReservation;
+use crate::budget_enforcer::{BudgetPeriod, BudgetReservation};
 use crate::config::RateLimitConfig;
 use crate::error::ProxyError;
 use crate::state::AppState;
@@ -45,6 +45,7 @@ struct FerroxCustomClaims {
     rate_limit: Option<JwtRateLimitClaims>,
     token_budget: Option<i64>,
     budget_period: Option<String>,
+    budget_anchor: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -62,6 +63,7 @@ struct AuthOutcome {
     client_id: Option<uuid::Uuid>,
     token_budget: Option<i64>,
     budget_period: Option<String>,
+    budget_anchor: Option<i64>,
 }
 
 // ── Middleware ────────────────────────────────────────────────────────────────
@@ -103,9 +105,10 @@ pub async fn auth_middleware(
     ) {
         let estimate = crate::budget_enforcer::DEFAULT_RESERVE_TOKENS;
         let client_id = client_id.to_string();
+        let period = BudgetPeriod::new(period.clone(), outcome.budget_anchor, chrono::Utc::now());
         if let Err(retry_after) = state
             .budget_enforcer
-            .reserve_tokens(&client_id, period, budget, estimate)
+            .reserve_tokens(&client_id, &period, budget, estimate)
             .await
         {
             return Err(ProxyError::BudgetExceeded {
@@ -116,7 +119,7 @@ pub async fn auth_middleware(
         reservation = Some(BudgetReservation::new(
             state.budget_enforcer.clone(),
             client_id,
-            period.clone(),
+            period,
             estimate,
         ));
     }
@@ -176,6 +179,7 @@ async fn validate_static_key(token: &str, state: &AppState) -> Result<AuthOutcom
         client_id: None, // Static keys have no control-plane identity
         token_budget: None,
         budget_period: None,
+        budget_anchor: None,
     })
 }
 
@@ -273,6 +277,7 @@ async fn validate_jwt(token: &str, state: &AppState) -> Result<AuthOutcome, Prox
 
     let token_budget = ferrox.and_then(|f| f.token_budget);
     let budget_period = ferrox.and_then(|f| f.budget_period.clone());
+    let budget_anchor = ferrox.and_then(|f| f.budget_anchor);
 
     Ok(AuthOutcome {
         key_name,
@@ -280,6 +285,7 @@ async fn validate_jwt(token: &str, state: &AppState) -> Result<AuthOutcome, Prox
         client_id,
         token_budget,
         budget_period,
+        budget_anchor,
     })
 }
 
@@ -456,6 +462,7 @@ mod tests {
         assert_eq!(rate_limit.burst, 20);
         assert_eq!(ferrox.token_budget, Some(500_000));
         assert_eq!(ferrox.budget_period.as_deref(), Some("monthly"));
+        assert_eq!(ferrox.budget_anchor, Some(1_735_689_600));
     }
 
     #[test]

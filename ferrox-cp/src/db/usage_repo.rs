@@ -383,7 +383,14 @@ mod tests {
                 .await
                 .expect("earlier migration applies");
         }
-        let cid = create_client(&pool, "pre-classifier").await;
+        // Not with the repository, which needs the current schema.
+        let cid: Uuid = sqlx::query_scalar(
+            "INSERT INTO clients (name, key_prefix, api_key_hash, allowed_models) \
+             VALUES ('pre-classifier', 'pfx00000', 'hash', '{*}') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("client at the previous schema version");
         sqlx::query(
             "INSERT INTO usage_log (client_id, request_id, model, provider, prompt_tokens, \
              completion_tokens, total_tokens) VALUES ($1, 'req-old', 'fast', 'openai', 10, 5, 15)",

@@ -11,6 +11,7 @@ name = "ferrox-cp"
 path = "src/main.rs"
 
 [dependencies]
+ferrox-budget = { path = "../ferrox-budget" }
 tokio = { version = "1", features = ["full"] }
 sqlx = { version = "0.9", default-features = false, features = [
     "postgres",

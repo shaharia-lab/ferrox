@@ -37,6 +37,9 @@ struct FerroxClaim {
     /// Budget period: "daily" or "monthly".
     #[serde(skip_serializing_if = "Option::is_none")]
     budget_period: Option<String>,
+    /// Start of the first budget period, in Unix seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    budget_anchor: Option<i64>,
 }
 
 /// Full JWT claims payload.
@@ -101,6 +104,10 @@ impl JwtSigner {
                 },
                 token_budget: client.token_budget,
                 budget_period: client.budget_period.clone(),
+                budget_anchor: client
+                    .token_budget
+                    .and(client.budget_anchor_at)
+                    .map(|anchor| anchor.timestamp()),
             },
         };
 
@@ -152,6 +159,7 @@ mod tests {
             token_budget: None,
             budget_period: None,
             budget_reset_at: None,
+            budget_anchor_at: None,
         }
     }
 
@@ -213,6 +221,25 @@ mod tests {
         assert_eq!(token_data.claims.ferrox.rate_limit.burst, client.burst);
         assert_eq!(token_data.claims.ferrox.tenant_id, client.name);
         assert_eq!(token_data.claims.ferrox.client_id, client.id.to_string());
+    }
+
+    #[test]
+    fn the_budget_anchor_is_sent_with_a_budget() {
+        let (signing_key, signer) = make_signing_key_and_signer();
+        let anchor = Utc::now();
+        for (token_budget, want) in [(Some(1000), Some(anchor.timestamp())), (None, None)] {
+            let client = Client {
+                token_budget,
+                budget_anchor_at: Some(anchor),
+                ..make_client()
+            };
+            let signed = signer.sign(&client).expect("sign ok");
+            let key = DecodingKey::from_rsa_der(&pkcs1_public(&signing_key.public_key));
+            let mut validation = Validation::new(Algorithm::RS256);
+            validation.set_audience(&["ferrox"]);
+            let token = decode::<Claims>(&signed.token, &key, &validation).expect("valid");
+            assert_eq!(token.claims.ferrox.budget_anchor, want);
+        }
     }
 
     #[test]
