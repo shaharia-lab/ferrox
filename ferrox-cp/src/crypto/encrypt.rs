@@ -1,6 +1,5 @@
-use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::aead::{Aead, AeadCore, KeyInit, OsRng};
 use aes_gcm::{Aes256Gcm, Key, Nonce};
-use rand::RngCore;
 
 use crate::error::CpError;
 
@@ -13,16 +12,14 @@ const NONCE_LEN: usize = 12;
 pub fn encrypt_private_key(key_bytes: &[u8], encryption_key: &[u8; 32]) -> Vec<u8> {
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(encryption_key));
 
-    let mut nonce_bytes = [0u8; NONCE_LEN];
-    rand::thread_rng().fill_bytes(&mut nonce_bytes);
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
 
     let ciphertext = cipher
-        .encrypt(nonce, key_bytes)
+        .encrypt(&nonce, key_bytes)
         .expect("AES-256-GCM encryption should not fail on valid inputs");
 
     let mut blob = Vec::with_capacity(NONCE_LEN + ciphertext.len());
-    blob.extend_from_slice(&nonce_bytes);
+    blob.extend_from_slice(&nonce);
     blob.extend_from_slice(&ciphertext);
     blob
 }
@@ -46,17 +43,16 @@ pub fn decrypt_private_key(blob: &[u8], encryption_key: &[u8; 32]) -> Result<Vec
     })
 }
 
+/// The encryption key of all tests in this process.
+#[cfg(test)]
+pub fn test_key() -> [u8; 32] {
+    static KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    *KEY.get_or_init(|| Aes256Gcm::generate_key(&mut OsRng).into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn test_key() -> [u8; 32] {
-        let mut k = [0u8; 32];
-        for (i, b) in k.iter_mut().enumerate() {
-            *b = i as u8;
-        }
-        k
-    }
 
     #[test]
     fn encrypt_decrypt_roundtrip() {
