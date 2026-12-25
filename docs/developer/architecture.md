@@ -238,7 +238,7 @@ ferrox/src/
     mod.rs            re-exports: RateLimitBackend trait, MemoryBackend, RedisBackend
     backend.rs        RateLimitBackend async trait
     memory.rs         MemoryBackend: lock-free per-instance token buckets (default)
-    redis_backend.rs  RedisBackend: sliding-window Lua script via deadpool-redis
+    redis_backend.rs  RedisBackend: token bucket Lua script via deadpool-redis
     token_bucket.rs   lock-free TokenBucket (GCRA: one AtomicU64, CAS loop)
 
   telemetry/

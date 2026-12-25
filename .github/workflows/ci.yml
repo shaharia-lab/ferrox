@@ -140,8 +140,18 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       DATABASE_URL: postgres://postgres:testpass@localhost:5432/postgres
+      TEST_REDIS_URL: redis://localhost:6379
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - run: rustup toolchain install
@@ -149,6 +159,8 @@ jobs:
       - name: Install protobuf compiler
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
       - run: cargo test --locked --workspace -- --test-threads=1
+      - name: Test the Redis rate limiter
+        run: cargo test --locked -p ferrox redis_backend -- --ignored
 
   # ── Build ─────────────────────────────────────────────────────────────────────
   # Release build for the whole workspace. Catches compile errors that only
