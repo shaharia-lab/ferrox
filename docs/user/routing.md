@@ -24,6 +24,8 @@ When no target could serve the request, the error the client gets depends on wha
 - **The primary and at least one fallback:** a generic `502`. The error of each target is in the log.
 - **No target at all,** because every circuit breaker is open: a generic `502`.
 
+A provider's message is passed on as the provider wrote it, so it can name your account there, for example an OpenAI organization id in a rate-limit error. AWS account ids and ARNs are removed.
+
 ## Classified aliases
 
 An alias configured with `classifier` instead of `routing` has no pool of its own. For each request a classifier reads the conversation and picks one of the alias's tiers, and the request is then handled exactly like one sent to that tier's alias: same strategy, retries, fallback chain and circuit breakers. See [Classified aliases](configuration.md#classified-aliases) for the configuration.
