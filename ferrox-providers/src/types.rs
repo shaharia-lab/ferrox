@@ -460,6 +460,9 @@ pub struct ModelObject {
 pub struct RequestContext {
     pub request_id: String,
     pub key_name: String,
+    /// The `key_name` label in metrics. Differs from `key_name` when that has too
+    /// many possible values for a label.
+    pub metrics_name: String,
     pub allowed_models: Vec<String>,
     /// UUID of the authenticated client (from JWT `sub` or ferrox claims).
     /// `None` for static virtual keys (which have no control-plane identity).

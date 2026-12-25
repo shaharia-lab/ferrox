@@ -486,6 +486,15 @@ pub enum BudgetPeriodName {
     Monthly,
 }
 
+impl BudgetPeriodName {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Daily => "daily",
+            Self::Monthly => "monthly",
+        }
+    }
+}
+
 // ── Top-level config ─────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -669,7 +678,6 @@ pub(crate) fn validate(config: &Config) -> Result<(), anyhow::Error> {
     validate_aws_auth(config)?;
     validate_federation(config)?;
     validate_trusted_issuers(config)?;
-    reject_unenforced_policies(config)?;
     Ok(())
 }
 
@@ -759,22 +767,6 @@ fn validate_issuer_policy(
     }
     if !has_redis {
         bail!("policy.default_token_budget needs rate_limiting.backend 'redis' to be enforced");
-    }
-    Ok(())
-}
-
-/// The gateway doesn't apply issuer policies yet. Starting with one would leave
-/// the issuer without the limits that its operator expects.
-fn reject_unenforced_policies(config: &Config) -> Result<(), anyhow::Error> {
-    if let Some(issuer) = config
-        .trusted_issuers
-        .iter()
-        .find(|i| i.trust_claims == Some(false))
-    {
-        bail!(
-            "Trusted issuer '{}': trust_claims: false is not supported yet",
-            issuer.issuer
-        );
     }
     Ok(())
 }
@@ -1766,16 +1758,6 @@ models:
         config.trusted_issuers.push(issuer);
         let err = validate(&config).unwrap_err().to_string();
         assert!(err.contains("Duplicate trusted issuer"), "{err}");
-    }
-
-    #[test]
-    fn validate_rejects_policies_until_they_are_enforced() {
-        let mut config = minimal_config("openai", "gpt-4");
-        config.rate_limiting.backend = RateLimitBackendType::Redis;
-        config.rate_limiting.redis_url = Some("redis://localhost:6379".to_string());
-        config.trusted_issuers = vec![issuer_with(serde_json::json!({})).unwrap()];
-        let err = validate(&config).unwrap_err().to_string();
-        assert!(err.contains("not supported yet"), "{err}");
     }
 
     #[test]

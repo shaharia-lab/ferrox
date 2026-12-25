@@ -4,6 +4,9 @@ mod classifier;
 mod config;
 mod event_dispatcher;
 mod handlers;
+mod issuer_policy;
+#[cfg(test)]
+mod issuer_policy_tests;
 mod lb;
 mod metrics;
 mod openapi;

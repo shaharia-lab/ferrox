@@ -501,7 +501,7 @@
         },
         "trust_claims": {
           "type": "boolean",
-          "description": "Whether the limits in the issuer's tokens are used as they are. Set to true for ferrox-cp. When omitted, works as true and logs a warning at startup. `false` requires `audience` and `policy`, and is not supported yet: the gateway refuses to start."
+          "description": "Whether the limits in the issuer's tokens are used as they are. Set to true for ferrox-cp. When omitted, works as true and logs a warning at startup. `false` requires `audience` and `policy`."
         },
         "policy": { "$ref": "#/definitions/IssuerPolicyConfig" }
       },
