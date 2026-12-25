@@ -220,7 +220,7 @@ Without the claim, a period starts with the first request and lasts 1 or 31 days
 
 Ferrox caches JWKS keys and refreshes them in the background (see `jwks_cache_ttl_secs`). During a key rotation:
 - New keys are picked up automatically within one TTL cycle (default: 5 minutes).
-- If a kid is not found in the current cache, Ferrox immediately fetches fresh keys before failing the request.
+- If a kid is not found in the current cache, Ferrox immediately fetches fresh keys before failing the request. It does this at most once every 5 seconds per issuer, so that made-up kids can't flood the issuer.
 - On refresh failure, the stale cache is served so existing valid tokens continue to work.
 
 See [Configuration](configuration.md#trusted_issuers) for the full reference.
