@@ -43,7 +43,6 @@ serde_yaml = "0.9"
 # Async utilities
 async-trait = "0.1"
 futures = "0.3"
-bytes = "1"
 
 # Security
 subtle = "2"  # constant-time secret comparison (see auth.rs, ferrox-cp/middleware/admin_auth.rs)
@@ -68,7 +67,6 @@ prometheus = { version = "0.14", features = ["process"] }
 # Utilities
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
-regex = "1"
 once_cell = "1"
 dotenvy = "0.15"
 rand = "0.8"  # pinned to 0.8: rsa 0.9 requires rand_core 0.6; rand 0.10 is incompatible (see #66)
