@@ -477,7 +477,11 @@ fn build_system(req: &ChatCompletionRequest) -> Vec<SystemContentBlock> {
     }
     for m in &req.messages {
         if m.role == "system" {
-            let text = text_of(&m.content);
+            let text = m
+                .content
+                .as_ref()
+                .map(MessageContent::text)
+                .unwrap_or_default();
             if !text.is_empty() {
                 blocks.push(SystemContentBlock::Text(text));
                 if m.extra.contains_key(crate::types::CACHE_CONTROL) {
@@ -513,7 +517,11 @@ fn build_message_entries(
         match m.role.as_str() {
             "system" => {} // handled by build_system
             "tool" => {
-                let result = text_of(&m.content);
+                let result = m
+                    .content
+                    .as_ref()
+                    .map(MessageContent::text)
+                    .unwrap_or_default();
                 let block = ToolResultBlock::builder()
                     .tool_use_id(m.tool_call_id.clone().unwrap_or_default())
                     .content(ToolResultContentBlock::Text(result))
@@ -1024,22 +1032,6 @@ fn error_status(status: u16) -> u16 {
         status
     } else {
         502
-    }
-}
-
-/// Flatten a message's content to plain text (text parts concatenated).
-fn text_of(content: &Option<MessageContent>) -> String {
-    match content {
-        Some(MessageContent::Text(t)) => t.clone(),
-        Some(MessageContent::Parts(parts)) => parts
-            .iter()
-            .filter_map(|p| match p {
-                ContentPart::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join(""),
-        None => String::new(),
     }
 }
 
