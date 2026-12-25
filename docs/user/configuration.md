@@ -344,17 +344,19 @@ trusted_issuers:
 
 Clients pass a JWT as the Bearer token. Ferrox reads the following custom claims from the token payload:
 
+> **Check the tokens of your external issuers.** Earlier versions of this page showed flat claim names such as `"ferrox/tenant_id"`. Ferrox ignores those without a warning, so tokens built that way have no model restriction, no rate limit and no token budget. The claims must be inside one `ferrox` object. Tokens issued by ferrox-cp are not affected.
+
 | Claim | Type | Description |
 |---|---|---|
-| `ferrox/tenant_id` | string | Used as the rate limit bucket key |
-| `ferrox/client_id` | string (UUID) | Client UUID from the control plane `clients` table |
-| `ferrox/allowed_models` | `["*"]` or list | Models the token is permitted to use |
-| `ferrox/rate_limit.requests_per_minute` | integer | Sustained rate limit |
-| `ferrox/rate_limit.burst` | integer | Burst capacity |
-| `ferrox/token_budget` | integer | Max tokens per budget period (omitted if unlimited) |
-| `ferrox/budget_period` | string | `"daily"` or `"monthly"` (omitted if unlimited) |
+| `ferrox.tenant_id` | string | Used as the rate limit bucket key |
+| `ferrox.client_id` | string (UUID) | Client UUID from the control plane `clients` table |
+| `ferrox.allowed_models` | `["*"]` or list | Models the token is permitted to use |
+| `ferrox.rate_limit.requests_per_minute` | integer | Sustained rate limit |
+| `ferrox.rate_limit.burst` | integer | Burst capacity |
+| `ferrox.token_budget` | integer | Max tokens per budget period (omitted if unlimited) |
+| `ferrox.budget_period` | string | `"daily"` or `"monthly"` (omitted if unlimited) |
 
-All Ferrox-specific claims are optional. If `ferrox/allowed_models` is absent, the token may access all aliases. Budget claims are set automatically when a client has a token budget configured in the control plane.
+All Ferrox-specific claims are optional. If `ferrox.allowed_models` is absent, the token may access all aliases. Budget claims are set automatically when a client has a token budget configured in the control plane.
 
 See [Virtual Keys](virtual-keys.md) for a comparison of static keys vs JWT auth.
 
