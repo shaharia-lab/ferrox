@@ -184,6 +184,9 @@ which the Anthropic adapter maps to thinking per model:
   sent (models that think by default, like Claude Opus 5, still do).
 - **While thinking:** `temperature` and a `top_p` below 0.95 (any `top_p` on
   4.7+) are dropped, and a forced `tool_choice` becomes `auto`.
+- **Sampling, thinking or not (Anthropic and Bedrock):** Claude 4.7+ gets no
+  `temperature` or `top_p`. Older Claude gets no `top_p` when `temperature` is
+  set. Anthropic rejects these with a 400.
 - An explicit `_anthropic_thinking` wins. A `reasoning` item whose
   `encrypted_content` Ferrox encoded is replayed as a signed `thinking` block at
   the start of the assistant turn it preceded.

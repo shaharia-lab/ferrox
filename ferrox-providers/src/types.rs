@@ -53,19 +53,7 @@ impl ChatCompletionRequest {
             .messages
             .iter()
             .filter(|m| m.role == "system")
-            .filter_map(|m| {
-                m.content.as_ref().map(|c| match c {
-                    MessageContent::Text(t) => t.clone(),
-                    MessageContent::Parts(parts) => parts
-                        .iter()
-                        .filter_map(|p| match p {
-                            ContentPart::Text { text, .. } => Some(text.as_str()),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>()
-                        .join(""),
-                })
-            })
+            .filter_map(|m| m.content.as_ref().map(MessageContent::text))
             .filter(|t| !t.is_empty())
             .collect();
         match texts.len() {
@@ -110,6 +98,23 @@ pub struct ChatMessage {
 pub enum MessageContent {
     Text(String),
     Parts(Vec<ContentPart>),
+}
+
+impl MessageContent {
+    /// The text of the content: text parts concatenated with nothing between
+    /// them, non-text parts (images) left out.
+    pub fn text(&self) -> String {
+        match self {
+            Self::Text(text) => text.clone(),
+            Self::Parts(parts) => parts
+                .iter()
+                .filter_map(|part| match part {
+                    ContentPart::Text { text, .. } => Some(text.as_str()),
+                    ContentPart::ImageUrl { .. } => None,
+                })
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -526,6 +531,25 @@ mod tests {
             tool_call_id: None,
             reasoning_content: None,
             extra: Default::default(),
+        }
+    }
+
+    #[test]
+    fn content_text_concatenates_text_parts_and_skips_images() {
+        for (content, want) in [
+            (serde_json::json!("plain"), "plain"),
+            (serde_json::json!([]), ""),
+            (
+                serde_json::json!([
+                    {"type": "text", "text": "a"},
+                    {"type": "image_url", "image_url": {"url": "https://example.com/x.png"}},
+                    {"type": "text", "text": "b"}
+                ]),
+                "ab",
+            ),
+        ] {
+            let content: MessageContent = serde_json::from_value(content).unwrap();
+            assert_eq!(content.text(), want);
         }
     }
 

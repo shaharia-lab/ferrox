@@ -84,9 +84,9 @@ Optional header: `x-ferrox-classifier: skip` (see [Classifier headers](#classifi
 | `model` | string | yes | Model alias from your config |
 | `messages` | array | yes | Conversation history |
 | `stream` | boolean | no | Enable SSE streaming (default: false) |
-| `temperature` | float | no | Sampling temperature |
+| `temperature` | float | no | Sampling temperature. Dropped for [Claude 4.7+](#sampling-parameters-on-claude-models) |
 | `max_tokens` | integer | no | Max tokens to generate |
-| `top_p` | float | no | Nucleus sampling |
+| `top_p` | float | no | Nucleus sampling. Dropped for [Claude 4.7+](#sampling-parameters-on-claude-models), and for older Claude when `temperature` is set |
 | `stop` | string or array | no | Stop sequences |
 | `tools` | array | no | Tool definitions |
 | `tool_choice` | string or object | no | Tool selection mode |
@@ -108,6 +108,14 @@ and a `top_p` below 0.95 (any `top_p` on 4.7+) are dropped and a forced `tool_ch
 last assistant message made tool calls: that turn would have to start with a thinking block,
 and a Chat Completions client has none to send back. An explicit Anthropic `thinking` from `/anthropic/v1/messages`
 wins over the mapping.
+
+#### Sampling parameters on Claude models
+
+Anthropic answers sampling parameters a model does not take with a 400, so Ferrox leaves them
+out, on both Anthropic and Bedrock targets. Claude 4.7 and later get neither `temperature` nor
+`top_p`. Older Claude models accept only one of the two, so `top_p` is dropped when
+`temperature` is also set. Other models get both unchanged. Dropped parameters are logged at
+debug level.
 
 ### Non-streaming response
 
@@ -386,8 +394,8 @@ Optional header: `x-ferrox-classifier: skip` (see [Classifier headers](#classifi
 | `max_tokens` | integer | yes | Max tokens to generate |
 | `system` | string | no | System prompt |
 | `stream` | boolean | no | Enable SSE streaming (default: false) |
-| `temperature` | float | no | Sampling temperature |
-| `top_p` | float | no | Nucleus sampling |
+| `temperature` | float | no | Sampling temperature. Dropped for [Claude 4.7+](#sampling-parameters-on-claude-models) |
+| `top_p` | float | no | Nucleus sampling. Dropped for [Claude 4.7+](#sampling-parameters-on-claude-models), and for older Claude when `temperature` is set |
 | `stop_sequences` | array | no | Stop sequences |
 | `metadata` | object | no | Accepted but not forwarded |
 | `top_k` | integer | no | Accepted but not forwarded |

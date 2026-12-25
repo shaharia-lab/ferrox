@@ -16,6 +16,7 @@ use crate::config::{DefaultsConfig, ProviderConfig};
 use crate::error::ProxyError;
 use crate::providers::anthropic_events::AnthropicEventProcessor;
 use crate::providers::anthropic_federation::FederatedCredential;
+use crate::providers::claude_model::{ThinkingStyle, accepted_sampling, thinking_style};
 use crate::providers::{CredentialStats, ProviderAdapter, ProviderStream, parse_sse_stream};
 use crate::responses_emitter::RESPONSES_THINKING_SIGNATURE;
 use crate::responses_types::RESPONSES_ANTHROPIC_THINKING_BLOCKS;
@@ -284,9 +285,6 @@ struct AnthropicExtras {
     /// `tool_choice`) are dropped. A client-supplied `_anthropic_thinking` is
     /// forwarded with the request as the client wrote it.
     derived_thinking: bool,
-    /// Drop `top_p` whatever its value (Claude 4.7+). Otherwise derived
-    /// thinking only drops a `top_p` below 0.95.
-    drop_top_p: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -425,66 +423,6 @@ fn tool_turn_without_thinking(req: &ChatCompletionRequest) -> bool {
     !replayed
 }
 
-/// How a model takes extended thinking.
-#[derive(Debug, PartialEq, Eq)]
-enum ThinkingStyle {
-    /// `{"type":"adaptive"}` + `output_config.effort` (Claude 4.6+). Manual
-    /// budgets are rejected with a 400 on 4.7+.
-    Adaptive {
-        /// Claude 4.7+: accepts `xhigh`, and defaults `thinking.display` to
-        /// `"omitted"`, which would leave nothing to surface as reasoning —
-        /// so `"summarized"` is asked for explicitly.
-        since_4_7: bool,
-    },
-    /// `{"type":"enabled","budget_tokens":N}` with `N < max_tokens`
-    /// (Claude 3.7 up to 4.5).
-    Manual,
-}
-
-/// Classify a model id by the thinking style it accepts, or `None` when it
-/// takes no derived thinking.
-///
-/// Understands first-party (`claude-opus-4-7`, `claude-3-7-sonnet-20250219`),
-/// Bedrock (`us.anthropic.claude-sonnet-4-6-v1:0`) and Vertex
-/// (`claude-opus-4-5@20251101`) ids. The version is the first one- or
-/// two-digit number and the one right after it, so a date suffix is never
-/// read as a minor version. Families newer than Opus (`fable`, `mythos`) and
-/// any Claude 4.7+ are adaptive. Claude before 3.7 has no extended thinking,
-/// and non-Claude models behind this adapter (Z.AI GLM, Kimi) or ids that do
-/// not parse get `None`: never inventing thinking is the one choice that
-/// cannot turn a working request into a 400.
-fn thinking_style(model_id: &str) -> Option<ThinkingStyle> {
-    let lower = model_id.to_ascii_lowercase();
-    let (_, rest) = lower.split_once("claude-")?;
-    let mut tokens = rest.split(['-', '@', ':', '.']).peekable();
-    let mut version: Option<(u32, u32)> = None;
-    let mut modern_family = false;
-    while let Some(tok) = tokens.next() {
-        if tok == "fable" || tok == "mythos" {
-            modern_family = true;
-        }
-        if version.is_none()
-            && (1..=2).contains(&tok.len())
-            && let Ok(major) = tok.parse::<u32>()
-        {
-            let minor = tokens
-                .peek()
-                .filter(|t| (1..=2).contains(&t.len()))
-                .and_then(|t| t.parse::<u32>().ok())
-                .unwrap_or(0);
-            version = Some((major, minor));
-        }
-    }
-    let adaptive = |since_4_7| ThinkingStyle::Adaptive { since_4_7 };
-    match version {
-        _ if modern_family => Some(adaptive(true)),
-        Some(v) if v >= (4, 7) => Some(adaptive(true)),
-        Some(v) if v >= (4, 6) => Some(adaptive(false)),
-        Some(v) if v >= (3, 7) => Some(ThinkingStyle::Manual),
-        _ => None,
-    }
-}
-
 /// Smallest manual thinking budget the API accepts.
 const MIN_THINKING_BUDGET: u32 = 1024;
 
@@ -537,8 +475,6 @@ fn thinking_for_effort(
                 // is likely to think.
                 max_tokens: max_tokens.is_none().then_some(DEFAULT_MAX_TOKENS + budget),
                 derived_thinking: true,
-                // 4.7+ rejects `top_p` outright; 4.6 accepts 0.95–1 while thinking.
-                drop_top_p: since_4_7,
             }
         }
         ThinkingStyle::Manual if tool_turn_without_thinking(req) => AnthropicExtras::default(),
@@ -559,7 +495,6 @@ fn thinking_for_effort(
                 output_config: None,
                 max_tokens: Some(max_tokens),
                 derived_thinking: true,
-                drop_top_p: false,
             }
         }
     }
@@ -726,6 +661,14 @@ fn build_request_body(
         }
     }
 
+    // While thinking, `temperature` must be left at its default and `top_p`
+    // must be at least 0.95. The model's own limits apply on top.
+    let (temperature, top_p) = accepted_sampling(
+        model_id,
+        req.temperature.filter(|_| !extras.derived_thinking),
+        req.top_p.filter(|p| !extras.derived_thinking || *p >= 0.95),
+    );
+
     AnthropicRequest {
         model: model_id.to_string(),
         messages,
@@ -735,12 +678,8 @@ fn build_request_body(
             .or(req.max_tokens)
             .unwrap_or(DEFAULT_MAX_TOKENS),
         stream: if stream { Some(true) } else { None },
-        // While thinking, `temperature` must be left at its default and
-        // `top_p` must be at least 0.95 (and absent on 4.7+).
-        temperature: req.temperature.filter(|_| !extras.derived_thinking),
-        top_p: req
-            .top_p
-            .filter(|p| !extras.drop_top_p && (!extras.derived_thinking || *p >= 0.95)),
+        temperature,
+        top_p,
         stop_sequences,
         tools,
         tool_choice,
@@ -780,25 +719,6 @@ fn cache_control_of(extra: &std::collections::HashMap<String, Value>) -> Option<
     extra.get(crate::types::CACHE_CONTROL).cloned()
 }
 
-/// Flatten message content to its text, concatenating text parts and
-/// dropping non-text ones (images).
-fn message_text(content: &MessageContent) -> String {
-    match content {
-        MessageContent::Text(t) => t.clone(),
-        MessageContent::Parts(parts) => parts
-            .iter()
-            .filter_map(|p| {
-                if let ContentPart::Text { text, .. } = p {
-                    Some(text.as_str())
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(""),
-    }
-}
-
 fn convert_message(msg: &ChatMessage) -> AnthropicMessage {
     let role = match msg.role.as_str() {
         "assistant" => "assistant",
@@ -812,7 +732,7 @@ fn convert_message(msg: &ChatMessage) -> AnthropicMessage {
 
         // Prepend text content if present
         if let Some(msg_content) = &msg.content {
-            let text = message_text(msg_content);
+            let text = msg_content.text();
             if !text.is_empty() {
                 parts.push(AnthropicPart::Text {
                     text,
@@ -832,7 +752,11 @@ fn convert_message(msg: &ChatMessage) -> AnthropicMessage {
         AnthropicContent::Parts(parts)
     } else if let Some(tool_call_id) = &msg.tool_call_id {
         // Tool result message
-        let text = msg.content.as_ref().map(message_text).unwrap_or_default();
+        let text = msg
+            .content
+            .as_ref()
+            .map(MessageContent::text)
+            .unwrap_or_default();
         AnthropicContent::Parts(vec![AnthropicPart::ToolResult {
             tool_use_id: tool_call_id.clone(),
             content: text,
@@ -1518,44 +1442,6 @@ mod tests {
     }
 
     #[test]
-    fn thinking_style_per_model_family() {
-        let adaptive_new = Some(ThinkingStyle::Adaptive { since_4_7: true });
-        let adaptive_46 = Some(ThinkingStyle::Adaptive { since_4_7: false });
-        let manual = Some(ThinkingStyle::Manual);
-        let cases = [
-            ("claude-opus-4-7", &adaptive_new),
-            ("claude-opus-4-8", &adaptive_new),
-            ("claude-opus-5", &adaptive_new),
-            ("claude-opus-5-5", &adaptive_new),
-            ("claude-sonnet-5", &adaptive_new),
-            ("claude-fable-5-1", &adaptive_new),
-            ("claude-mythos-5-1", &adaptive_new),
-            ("us.anthropic.claude-opus-4-7-v1:0", &adaptive_new),
-            ("claude-opus-4-6", &adaptive_46),
-            ("claude-sonnet-4-6", &adaptive_46),
-            ("eu.anthropic.claude-sonnet-4-6", &adaptive_46),
-            ("claude-sonnet-4-5", &manual),
-            ("claude-haiku-4-5-20251001", &manual),
-            ("claude-opus-4-5@20251101", &manual),
-            // A date suffix is not a minor version.
-            ("claude-opus-4-20250514", &manual),
-            ("claude-3-7-sonnet-20250219", &manual),
-            // Before 3.7 there is no extended thinking.
-            ("claude-3-5-haiku-20241022", &None),
-            ("claude-3-haiku-20240307", &None),
-            // Non-Claude upstreams and ids that do not parse.
-            ("glm-4.6", &None),
-            ("glm-5.1", &None),
-            ("kimi-k2", &None),
-            ("kimi-for-coding", &None),
-            ("claude-latest", &None),
-        ];
-        for (model, want) in cases {
-            assert_eq!(&thinking_style(model), want, "{model}");
-        }
-    }
-
-    #[test]
     fn effort_on_non_claude_models_changes_nothing() {
         let tools = serde_json::json!([{"type": "function", "function": {"name": "f",
             "parameters": {"type": "object", "properties": {}}}}]);
@@ -1571,7 +1457,12 @@ mod tests {
             assert!(body.get("output_config").is_none(), "{model}");
             assert_eq!(body["max_tokens"], DEFAULT_MAX_TOKENS, "{model}");
             assert!(body.get("temperature").is_some(), "{model}");
-            assert_eq!(body["top_p"], 0.5, "{model}");
+            // Claude takes `temperature` or `top_p`, not both.
+            assert_eq!(
+                body.get("top_p").is_some(),
+                !model.starts_with("claude"),
+                "{model}"
+            );
             assert_eq!(body["tool_choice"], serde_json::json!({"type": "any"}));
         }
     }
@@ -1712,15 +1603,37 @@ mod tests {
             );
             assert_eq!(body["tool_choice"], serde_json::json!({"type": "none"}));
         }
-        // Without thinking, all are forwarded as before.
-        let body = body_for(
-            serde_json::json!({"model": "a", "temperature": 0.2, "top_p": 0.5, "tools": tools,
-                "tool_choice": "required", "messages": [{"role": "user", "content": "hi"}]}),
-            "claude-opus-4-7",
-        );
-        assert!(body.get("temperature").is_some());
-        assert!(body.get("top_p").is_some());
-        assert_eq!(body["tool_choice"], serde_json::json!({"type": "any"}));
+    }
+
+    /// Claude 4.7+ rejects sampling parameters on every request, not only
+    /// while thinking. A forced `tool_choice` stays: turning it into `auto`
+    /// would silently change what the caller asked for.
+    #[test]
+    fn sampling_follows_the_model_without_derived_thinking() {
+        let tools = serde_json::json!([{"type": "function", "function": {"name": "f",
+            "parameters": {"type": "object", "properties": {}}}}]);
+        for (model, keeps_temperature) in [
+            ("claude-opus-4-7", false),
+            ("claude-sonnet-5-5", false),
+            ("claude-sonnet-4-6", true),
+        ] {
+            let body = body_for(
+                serde_json::json!({"model": "a", "temperature": 0.2, "top_p": 0.5, "tools": tools,
+                    "tool_choice": "required", "messages": [{"role": "user", "content": "hi"}]}),
+                model,
+            );
+            assert_eq!(
+                body.get("temperature").is_some(),
+                keeps_temperature,
+                "{model}"
+            );
+            assert!(body.get("top_p").is_none(), "{model}");
+            assert_eq!(
+                body["tool_choice"],
+                serde_json::json!({"type": "any"}),
+                "{model}"
+            );
+        }
     }
 
     #[test]
@@ -1772,7 +1685,7 @@ mod tests {
             serde_json::json!({"type": "enabled", "budget_tokens": 2000})
         );
         assert!(body.get("output_config").is_none());
-        assert_eq!(body["temperature"], 1.0);
+        assert!(body.get("temperature").is_none());
     }
 
     fn responses_to_anthropic_body(input: Value, model_id: &str) -> Value {

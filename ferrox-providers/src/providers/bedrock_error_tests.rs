@@ -22,9 +22,14 @@ const PROMPT: &str = "a private prompt";
 const MODEL: &str = "anthropic.claude-3-haiku-20240307-v1:0";
 
 async fn adapter(endpoint: &str) -> BedrockAdapter {
+    adapter_with(endpoint, serde_json::json!(null)).await
+}
+
+async fn adapter_with(endpoint: &str, timeouts: Value) -> BedrockAdapter {
     let cfg: ProviderConfig = serde_json::from_value(serde_json::json!({
         "name": PROVIDER,
         "type": "bedrock",
+        "timeouts": timeouts,
         "aws": {
             "region": "us-east-1",
             "endpoint_url": endpoint,
@@ -198,6 +203,85 @@ async fn sdk_retries_are_disabled() {
 }
 
 #[tokio::test]
+async fn configured_timeouts_reach_the_client() {
+    let timeouts = serde_json::json!({"connect_secs": 3, "ttfb_secs": 7});
+    let configured = adapter_with("http://127.0.0.1:1", timeouts).await;
+    let default = adapter("http://127.0.0.1:1").await;
+    for (adapter, connect, ttfb) in [(configured, 3, 7), (default, 10, 60)] {
+        let config = adapter.client.config().timeout_config().unwrap();
+        assert_eq!(config.connect_timeout(), Some(Duration::from_secs(connect)));
+        assert_eq!(
+            config.operation_timeout(),
+            Some(Duration::from_secs(ttfb + 3600))
+        );
+        assert_eq!(adapter.ttfb, Duration::from_secs(ttfb));
+    }
+}
+
+#[tokio::test]
+async fn a_stream_that_does_not_start_in_time_is_an_upstream_timeout() {
+    let server = upstream(ResponseTemplate::new(200).set_delay(Duration::from_secs(30))).await;
+    let adapter = adapter_with(&server.uri(), serde_json::json!({"ttfb_secs": 1})).await;
+    let started = std::time::Instant::now();
+    let e = adapter
+        .chat_stream(&request(), MODEL)
+        .await
+        .err()
+        .expect("the endpoint does not answer in time");
+    assert!(matches!(e, ProxyError::UpstreamTimeout(_)), "{e:?}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[tokio::test]
+async fn a_whole_answer_may_take_longer_than_ttfb() {
+    let server = upstream(
+        ResponseTemplate::new(200)
+            .set_delay(Duration::from_millis(1500))
+            .set_body_json(serde_json::json!({
+                "output": {"message": {"role": "assistant", "content": [{"text": "hi"}]}},
+                "stopReason": "end_turn",
+                "usage": {"inputTokens": 1, "outputTokens": 1, "totalTokens": 2},
+                "metrics": {"latencyMs": 1}
+            })),
+    )
+    .await;
+    adapter_with(&server.uri(), serde_json::json!({"ttfb_secs": 1}))
+        .await
+        .chat(&request(), MODEL)
+        .await
+        .expect("a slow answer is not cut off");
+}
+
+#[tokio::test]
+async fn a_started_stream_may_run_longer_than_ttfb() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let _ = socket.read(&mut [0; 8192]).await.unwrap();
+        socket
+            .write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: application/vnd.amazon.eventstream\r\n\
+                  connection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        // The stream ends, without an event, well after `ttfb_secs`.
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+    });
+
+    let mut stream = adapter_with(&endpoint, serde_json::json!({"ttfb_secs": 1}))
+        .await
+        .chat_stream(&request(), MODEL)
+        .await
+        .expect("the stream starts in time");
+    let last = stream.next().await.expect("the final chunk");
+    assert!(last.is_ok(), "{last:?}");
+}
+
+#[tokio::test]
 async fn stream_errors_after_the_stream_started_are_unchanged() {
     // A 200 whose body is not an event stream: the request succeeded, and the
     // failure is read inside the stream, which keeps mapping to `AwsError`.
@@ -255,7 +339,8 @@ async fn a_model_timeout_is_an_upstream_timeout() {
 fn adapter_from(sdk_config: &aws_config::SdkConfig) -> BedrockAdapter {
     BedrockAdapter {
         name: PROVIDER.to_string(),
-        client: runtime_client(sdk_config),
+        client: runtime_client(sdk_config, &TimeoutsConfig::default()),
+        ttfb: Duration::from_secs(60),
     }
 }
 
