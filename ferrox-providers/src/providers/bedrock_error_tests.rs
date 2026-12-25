@@ -340,10 +340,10 @@ fn map(e: SdkError<ConverseError>) -> ProxyError {
     sdk_err(PROVIDER, e)
 }
 
-/// The operation timeout of `start_timeouts`, here 2 seconds, ends with the
-/// start of the stream. Nothing is read meanwhile, so `idle_secs` stays out of it.
+/// Neither limit runs on after the stream has started. Nothing is read
+/// meanwhile, so `idle_secs` stays out of it.
 #[tokio::test]
-async fn a_started_stream_may_run_longer_than_the_start_timeouts() {
+async fn a_started_stream_may_run_longer_than_both_limits() {
     let endpoint = silent_stream(Duration::from_millis(2500)).await;
     let limits = serde_json::json!({"ttfb_secs": 1, "idle_secs": 1});
     let mut stream = adapter_with(&endpoint, limits)
@@ -366,19 +366,15 @@ fn a_ttfb_of_zero_keeps_the_client_timeouts() {
             ..TimeoutsConfig::default()
         })
     };
-    assert!(start_timeouts(limits(0, 0)).is_none());
-    assert!(start_timeouts(limits(0, 5)).is_none());
-
-    let no_idle = start_timeouts(limits(7, 0)).unwrap();
-    assert_eq!(no_idle.read_timeout(), Some(Duration::from_secs(7)));
-    assert_eq!(no_idle.operation_timeout(), None);
-    let both = start_timeouts(limits(7, 5)).unwrap();
-    assert_eq!(both.read_timeout(), Some(Duration::from_secs(7)));
-    assert_eq!(both.operation_timeout(), Some(Duration::from_secs(12)));
+    assert!(start_timeout(limits(0, 0)).is_none());
+    assert!(start_timeout(limits(0, 5)).is_none());
+    let timeout = start_timeout(limits(7, 5)).unwrap();
+    assert_eq!(timeout.read_timeout(), Some(Duration::from_secs(7)));
 }
 
-#[tokio::test]
-async fn an_error_response_that_stalls_is_an_upstream_timeout() {
+/// An endpoint that starts a response with this status line and never
+/// finishes it.
+async fn stalled_response(status: &'static str) -> String {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -386,22 +382,59 @@ async fn an_error_response_that_stalls_is_an_upstream_timeout() {
     tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
         let _ = socket.read(&mut [0; 16384]).await.unwrap();
-        let head = "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 100\r\n\r\n{";
+        let head = format!("HTTP/1.1 {status}\r\nretry-after: 7\r\ncontent-length: 100\r\n\r\n{{");
         socket.write_all(head.as_bytes()).await.unwrap();
         std::future::pending::<()>().await;
     });
-    let limits = serde_json::json!({"ttfb_secs": 1, "idle_secs": 1});
+    endpoint
+}
+
+#[tokio::test]
+async fn an_error_response_that_stalls_keeps_its_status() {
+    let request = request();
+    for ttfb_secs in [0, 1] {
+        for streaming in [true, false] {
+            let limits = serde_json::json!({"ttfb_secs": ttfb_secs, "idle_secs": 1});
+            let adapter =
+                adapter_with(&stalled_response("503 Service Unavailable").await, limits).await;
+            let answer = async {
+                match streaming {
+                    true => adapter.chat_stream(&request, MODEL).await.err(),
+                    false => adapter.chat(&request, MODEL).await.err(),
+                }
+            };
+            let e = tokio::time::timeout(Duration::from_secs(10), answer)
+                .await
+                .expect("the request ends")
+                .unwrap();
+            assert!(
+                matches!(
+                    e,
+                    ProxyError::ProviderError {
+                        status: 503,
+                        retry_after: Some(wait),
+                        ..
+                    } if wait == Duration::from_secs(7)
+                ),
+                "ttfb_secs {ttfb_secs}, streaming {streaming}: {e:?}"
+            );
+        }
+    }
+}
+
+/// As when it does not stall: not a success, so a bad gateway.
+#[tokio::test]
+async fn a_redirect_that_stalls_is_a_502() {
+    let limits = serde_json::json!({"ttfb_secs": 0, "idle_secs": 1});
+    let endpoint = stalled_response("302 Found").await;
     let adapter = adapter_with(&endpoint, limits).await;
     let request = request();
-    let e = tokio::time::timeout(
-        Duration::from_secs(10),
-        adapter.chat_stream(&request, MODEL),
-    )
-    .await
-    .expect("the request ends")
-    .err()
-    .unwrap();
-    assert!(matches!(e, ProxyError::UpstreamTimeout(_)), "{e:?}");
+    let answer = adapter.chat(&request, MODEL);
+    let e = tokio::time::timeout(Duration::from_secs(10), answer)
+        .await
+        .expect("the request ends")
+        .unwrap_err();
+    assert_provider_error(&e, 502, "did not finish");
 }
 
 #[test]
