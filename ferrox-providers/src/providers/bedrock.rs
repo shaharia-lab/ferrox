@@ -11,12 +11,15 @@
 //! falling back to the standard AWS default credential chain when no explicit
 //! source is configured. See [`resolve_sdk_config`].
 
+use std::future::Future;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use aws_config::Region;
 use aws_credential_types::provider::error::CredentialsError;
+use aws_sdk_bedrockruntime::config::http::HttpResponse;
 use aws_sdk_bedrockruntime::config::timeout::TimeoutConfig;
+use aws_sdk_bedrockruntime::error::SdkError;
 use aws_sdk_bedrockruntime::operation::RequestId;
 use aws_sdk_bedrockruntime::types::{
     AnyToolChoice, AutoToolChoice, CachePointBlock, CachePointType, ContentBlock,
@@ -26,8 +29,15 @@ use aws_sdk_bedrockruntime::types::{
     Tool, ToolChoice, ToolConfiguration, ToolInputSchema, ToolResultBlock, ToolResultContentBlock,
     ToolSpecification, ToolUseBlock,
 };
+use aws_smithy_runtime_api::box_error::BoxError;
+use aws_smithy_runtime_api::client::interceptors::context::BeforeDeserializationInterceptorContextRef;
+use aws_smithy_runtime_api::client::interceptors::{Intercept, dyn_dispatch_hint};
+use aws_smithy_runtime_api::client::runtime_components::RuntimeComponents;
+use aws_smithy_types::config_bag::ConfigBag;
 use aws_smithy_types::{Blob, Document, Number};
+use futures::future::{Either, pending, select};
 use serde_json::Value;
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::config::{AwsConfig, DefaultsConfig, ProviderConfig, TimeoutsConfig};
@@ -198,7 +208,9 @@ impl ProviderAdapter for BedrockAdapter {
             call = call.tool_config(tc);
         }
 
-        let out = call.send().await.map_err(|e| sdk_err(&self.name, e))?;
+        let out = self
+            .send(|hook| call.customize().interceptor(hook).send())
+            .await?;
 
         Ok(converse_output_to_openai(
             out.output(),
@@ -233,16 +245,15 @@ impl ProviderAdapter for BedrockAdapter {
         // Not set for `chat`, whose response starts once the whole answer has
         // been generated.
         let mut call = call.customize();
-        if let Some(timeouts) = start_timeouts(self.limits) {
+        if let Some(timeout) = start_timeout(self.limits) {
             call = call.config_override(
-                aws_sdk_bedrockruntime::config::Builder::new().timeout_config(timeouts),
+                aws_sdk_bedrockruntime::config::Builder::new().timeout_config(timeout),
             );
         }
         let idle = self.limits.idle;
-        let mut stream = call
-            .send()
-            .await
-            .map_err(|e| sdk_err(&self.name, e))?
+        let mut stream = self
+            .send(|hook| call.interceptor(hook).send())
+            .await?
             .stream;
 
         let model_id = model_id.to_string();
@@ -914,18 +925,98 @@ fn document_to_json(d: &Document) -> Value {
     }
 }
 
-/// Timeouts for starting a stream, on top of the client's; they never cut off a
-/// stream that has started. `None` keeps the client's alone: the SDK takes a
-/// config without any timeout as "no timeouts at all", not even the client's.
-fn start_timeouts(limits: StreamLimits) -> Option<TimeoutConfig> {
-    let ttfb = limits.ttfb?;
-    let mut timeouts = TimeoutConfig::builder().read_timeout(ttfb);
-    // `ttfb` ends with the response's first byte. This also covers an error
-    // response that stalls after that.
-    if let Some(idle) = limits.idle {
-        timeouts = timeouts.operation_timeout(ttfb.saturating_add(idle));
+impl BedrockAdapter {
+    /// Run the call that `send` makes with the given hook.
+    ///
+    /// The SDK reads an error response to its end before it returns, and has no
+    /// limit for that alone. A response that stalls for `idle_secs` therefore
+    /// ends the call here, with the status that is already known.
+    async fn send<T, E, F>(&self, send: impl FnOnce(ErrorStatus) -> F) -> Result<T, ProxyError>
+    where
+        F: Future<Output = Result<T, SdkError<E, HttpResponse>>>,
+        E: std::error::Error + 'static,
+    {
+        let (sender, mut receiver) = watch::channel(None);
+        let stalled = async {
+            let refused = receiver.wait_for(Option::is_some).await;
+            let refused = refused.ok().and_then(|refused| *refused);
+            match (refused, self.limits.idle) {
+                (Some(refused), Some(idle)) => {
+                    tokio::time::sleep(idle).await;
+                    refused
+                }
+                _ => pending().await,
+            }
+        };
+        let answer = send(ErrorStatus(sender));
+        futures::pin_mut!(answer, stalled);
+        match select(answer, stalled).await {
+            Either::Left((answer, _)) => answer.map_err(|e| sdk_err(&self.name, e)),
+            Either::Right((refused, _)) => Err(refused_error(
+                &self.name,
+                refused,
+                "Bedrock did not finish its error response".to_string(),
+            )),
+        }
     }
-    Some(timeouts.build())
+}
+
+/// The error for a response with an error status. Bedrock's own 408
+/// (`ModelTimeoutException`) is a timeout like any other.
+fn refused_error(provider: &str, refused: RefusedWith, message: String) -> ProxyError {
+    match refused.status {
+        408 => ProxyError::UpstreamTimeout(message),
+        status => ProxyError::ProviderError {
+            provider: provider.to_string(),
+            status,
+            message,
+            retry_after: refused.retry_after,
+        },
+    }
+}
+
+/// The timeout for starting a stream, on top of the client's. `None` keeps the
+/// client's alone: the SDK takes a config without any timeout as "no timeouts at
+/// all", not even the client's.
+fn start_timeout(limits: StreamLimits) -> Option<TimeoutConfig> {
+    let ttfb = limits.ttfb?;
+    Some(TimeoutConfig::builder().read_timeout(ttfb).build())
+}
+
+/// Reports an HTTP error status before the SDK reads the response's body.
+#[derive(Debug)]
+struct ErrorStatus(watch::Sender<Option<RefusedWith>>);
+
+/// What is known of an error response before its body arrives.
+#[derive(Debug, Clone, Copy)]
+struct RefusedWith {
+    status: u16,
+    retry_after: Option<Duration>,
+}
+
+#[dyn_dispatch_hint]
+impl Intercept for ErrorStatus {
+    fn name(&self) -> &'static str {
+        "ferrox::ErrorStatus"
+    }
+
+    fn read_before_deserialization(
+        &self,
+        context: &BeforeDeserializationInterceptorContextRef<'_>,
+        _: &RuntimeComponents,
+        _: &mut ConfigBag,
+    ) -> Result<(), BoxError> {
+        let response = context.response();
+        let status = response.status().as_u16();
+        if status >= 400 {
+            let retry_after = response.headers().get("retry-after");
+            self.0.send_replace(Some(RefusedWith {
+                status,
+                retry_after: retry_after.and_then(parse_retry_after),
+            }));
+        }
+        Ok(())
+    }
 }
 
 fn build_err(e: aws_smithy_types::error::operation::BuildError) -> ProxyError {
@@ -1037,18 +1128,10 @@ fn is_credentials_error(e: &(dyn std::error::Error + 'static)) -> bool {
 /// endpoint: the SDK's text for that quotes the request, which must reach
 /// neither the client nor the logs. Errors inside a stream that has already
 /// started are not mapped here; they stay [`aws_err`].
-fn sdk_err<E>(
-    provider: &str,
-    e: aws_sdk_bedrockruntime::error::SdkError<
-        E,
-        aws_sdk_bedrockruntime::config::http::HttpResponse,
-    >,
-) -> ProxyError
+fn sdk_err<E>(provider: &str, e: SdkError<E, HttpResponse>) -> ProxyError
 where
     E: std::error::Error + 'static,
 {
-    use aws_sdk_bedrockruntime::error::SdkError;
-
     // Searched for all the way down: with `assume_role`, the STS call that loads
     // the credentials uses the same region and endpoint, and fails first.
     if let Some(endpoint) = causes(&e).find(|c| is_endpoint_error(*c)) {
@@ -1076,29 +1159,33 @@ where
             message: "AWS credentials could not be loaded".to_string(),
         };
     }
-    let retry_after = e
-        .raw_response()
-        .and_then(|r| r.headers().get("retry-after"))
-        .and_then(parse_retry_after);
-    let provider_error = |status: u16, message: String| ProxyError::ProviderError {
-        provider: provider.to_string(),
-        status,
-        message,
-        retry_after,
-    };
     match &e {
         SdkError::ServiceError(_) | SdkError::ResponseError(_) => {
-            match e.raw_response().map_or(502, |r| r.status().as_u16()) {
-                408 => ProxyError::UpstreamTimeout(message),
-                status => provider_error(error_status(status), message),
-            }
+            let refused = RefusedWith {
+                status: e
+                    .raw_response()
+                    .map_or(502, |r| error_status(r.status().as_u16())),
+                retry_after: e
+                    .raw_response()
+                    .and_then(|r| r.headers().get("retry-after"))
+                    .and_then(parse_retry_after),
+            };
+            refused_error(provider, refused, message)
         }
         SdkError::TimeoutError(_) => ProxyError::UpstreamTimeout(message),
         SdkError::DispatchFailure(f) if f.is_timeout() => ProxyError::UpstreamTimeout(message),
         SdkError::DispatchFailure(f) if f.is_user() => ProxyError::AwsError(message),
         SdkError::DispatchFailure(_) => {
             log_full();
-            provider_error(502, "could not connect to Bedrock".to_string())
+            let refused = RefusedWith {
+                status: 502,
+                retry_after: None,
+            };
+            refused_error(
+                provider,
+                refused,
+                "could not connect to Bedrock".to_string(),
+            )
         }
         _ => ProxyError::AwsError(message),
     }
