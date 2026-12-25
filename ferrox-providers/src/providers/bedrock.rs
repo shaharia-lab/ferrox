@@ -11,9 +11,12 @@
 //! falling back to the standard AWS default credential chain when no explicit
 //! source is configured. See [`resolve_sdk_config`].
 
+use std::time::Duration;
+
 use async_trait::async_trait;
 use aws_config::Region;
 use aws_credential_types::provider::error::CredentialsError;
+use aws_sdk_bedrockruntime::config::timeout::TimeoutConfig;
 use aws_sdk_bedrockruntime::operation::RequestId;
 use aws_sdk_bedrockruntime::types::{
     AnyToolChoice, AutoToolChoice, CachePointBlock, CachePointType, ContentBlock,
@@ -27,7 +30,7 @@ use aws_smithy_types::{Blob, Document, Number};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::config::{AwsConfig, DefaultsConfig, ProviderConfig};
+use crate::config::{AwsConfig, DefaultsConfig, ProviderConfig, TimeoutsConfig};
 use crate::error::ProxyError;
 use crate::providers::anthropic_events::{
     make_final_chunk, make_reasoning_chunk, make_text_chunk, make_tool_call_args_chunk,
@@ -44,17 +47,21 @@ use crate::types::{
 pub struct BedrockAdapter {
     name: String,
     client: aws_sdk_bedrockruntime::Client,
+    /// How long a stream may take to start.
+    ttfb: Duration,
 }
 
 impl BedrockAdapter {
     pub async fn new(
         cfg: &ProviderConfig,
-        _defaults: &DefaultsConfig,
+        defaults: &DefaultsConfig,
     ) -> Result<Self, anyhow::Error> {
+        let timeouts = cfg.timeouts.as_ref().unwrap_or(&defaults.timeouts);
         let sdk_config = resolve_sdk_config(cfg.aws.as_ref()).await;
         Ok(Self {
             name: cfg.name.clone(),
-            client: runtime_client(&sdk_config),
+            client: runtime_client(&sdk_config, timeouts),
+            ttfb: Duration::from_secs(timeouts.ttfb_secs),
         })
     }
 }
@@ -65,8 +72,21 @@ impl BedrockAdapter {
 /// and then fails over. Left on, the SDK's standard retry mode would retry
 /// throttling and 5xx inside every one of those attempts, multiplying the two
 /// policies and delaying failover.
-fn runtime_client(sdk_config: &aws_config::SdkConfig) -> aws_sdk_bedrockruntime::Client {
+///
+/// The operation timeout is the same generous outer bound the other adapters
+/// set. It ends when the response starts for a stream, and when the whole
+/// answer is there otherwise.
+fn runtime_client(
+    sdk_config: &aws_config::SdkConfig,
+    timeouts: &TimeoutsConfig,
+) -> aws_sdk_bedrockruntime::Client {
     let conf = aws_sdk_bedrockruntime::config::Builder::from(sdk_config)
+        .timeout_config(
+            TimeoutConfig::builder()
+                .connect_timeout(Duration::from_secs(timeouts.connect_secs))
+                .operation_timeout(Duration::from_secs(timeouts.ttfb_secs + 3600))
+                .build(),
+        )
         .retry_config(aws_sdk_bedrockruntime::config::retry::RetryConfig::disabled())
         .build();
     aws_sdk_bedrockruntime::Client::from_conf(conf)
@@ -209,7 +229,15 @@ impl ProviderAdapter for BedrockAdapter {
             call = call.tool_config(tc);
         }
 
+        // Bounds only the wait for the response to start, never the stream
+        // itself. Not set for `chat`, whose response starts once the whole
+        // answer has been generated.
+        let start_timeout = TimeoutConfig::builder().read_timeout(self.ttfb).build();
         let mut stream = call
+            .customize()
+            .config_override(
+                aws_sdk_bedrockruntime::config::Builder::new().timeout_config(start_timeout),
+            )
             .send()
             .await
             .map_err(|e| sdk_err(&self.name, e))?
