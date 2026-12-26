@@ -171,14 +171,14 @@ export default function PartnerForm({
         <p id="p-subjects-help" className="text-xs text-gray-500">
           An exact value, or a prefix that ends in *, such as team:ferrox:*
         </p>
-        <div role="status">
+        <output className="block">
           {allowedSubjects.includes('*') && (
             <p className="rounded-md bg-yellow-50 border border-yellow-200 px-4 py-3 text-sm text-yellow-800">
               <strong>*</strong> allows everyone who can get a token from this
               issuer. Use it only if the issuer belongs to the partner alone.
             </p>
           )}
-        </div>
+        </output>
       </div>
       <div className="space-y-1.5">
         <Label htmlFor="p-client">Client *</Label>
